@@ -9,6 +9,7 @@ mod file;
 mod models;
 mod otp;
 mod otpauth;
+mod render;
 mod ui;
 
 use args::{Cli, Commands};

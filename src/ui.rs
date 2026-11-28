@@ -1,4 +1,4 @@
-use crate::cmd::{Row, print_table};
+use crate::render::{Row, print_table};
 use console::{Key, Term};
 use std::sync::mpsc;
 use std::thread;

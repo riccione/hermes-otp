@@ -10,10 +10,17 @@ const FILE_CODEX: &str = "codex";
 const PROJECT: &str = "hermes-otp";
 
 /// First codex line that wraps the vault key with the master password.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct VaultHeader {
     version: u8,
     vault: String,
+}
+
+/// Borrowed form used when writing the vault header.
+#[derive(Serialize)]
+struct VaultHeaderOut<'a> {
+    version: u8,
+    vault: &'a str,
 }
 
 /// The codex contents: an optional vault header plus the records.
@@ -207,22 +214,24 @@ pub fn write_codex_atomic(path: &Path, codex: &Codex) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 
-    let mut lines = Vec::with_capacity(codex.records.len() + 1);
+    write_atomic(path, |file| {
+        if let Some(vault) = &codex.vault {
+            let header = VaultHeaderOut {
+                version: 3,
+                vault: vault.as_str(),
+            };
+            serde_json::to_writer(&mut *file, &header).map_err(io::Error::other)?;
+            file.write_all(b"\n")?;
+        }
 
-    if let Some(vault) = &codex.vault {
-        let header = VaultHeader {
-            version: 3,
-            vault: vault.clone(),
-        };
-        lines.push(serde_json::to_string(&header).map_err(|e| e.to_string())?);
-    }
+        for record in &codex.records {
+            serde_json::to_writer(&mut *file, record).map_err(io::Error::other)?;
+            file.write_all(b"\n")?;
+        }
 
-    for record in &codex.records {
-        lines.push(serde_json::to_string(record).map_err(|e| e.to_string())?);
-    }
-
-    overwrite_file_atomic(path, &lines.join("\n"))
-        .map_err(|e| format!("Failed to save changes: {e}"))
+        Ok(())
+    })
+    .map_err(|e| format!("Failed to save changes: {e}"))
 }
 
 pub fn ensure_dir_exists(path: &Path) -> io::Result<()> {
@@ -363,18 +372,20 @@ fn sync_parent_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `data` atomically: a temp file in the same directory is written,
-/// flushed and renamed over `path`, so a crash cannot truncate the codex.
-pub fn overwrite_file_atomic(path: &Path, data: &str) -> io::Result<()> {
-    let content = format!("{}\n", data.trim());
+/// Writes `path` atomically by streaming into a temp file and renaming it.
+///
+/// The temp file is created `0600` with a random name, flushed, renamed, and
+/// the parent directory is fsynced.
+pub fn write_atomic<F>(path: &Path, write: F) -> io::Result<()>
+where
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
+{
     let (mut file, tmp) = create_temp_file(path)?;
 
-    let write_result = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all());
+    let result = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
 
-    let result = write_result
+    let result = result
         .and_then(|()| secure_file(&tmp))
         .and_then(|()| std::fs::rename(&tmp, path))
         .and_then(|()| sync_parent_dir(path))
@@ -387,9 +398,16 @@ pub fn overwrite_file_atomic(path: &Path, data: &str) -> io::Result<()> {
     result
 }
 
+/// Writes `data` atomically, appending a trailing newline.
+pub fn overwrite_file_atomic(path: &Path, data: &str) -> io::Result<()> {
+    let content = format!("{}\n", data.trim());
+    write_atomic(path, |file| file.write_all(content.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{overwrite_file_atomic, temp_path};
+    use super::{temp_path, write_atomic};
+    use std::io::Write;
     use std::path::Path;
 
     #[test]
@@ -420,7 +438,7 @@ mod tests {
             .join(format!(".codex.{}.tmp", std::process::id()));
         symlink(&victim, &old_tmp).unwrap();
 
-        overwrite_file_atomic(&path, "payload").unwrap();
+        write_atomic(&path, |file| file.write_all(b"payload")).unwrap();
 
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "sentinel");
         assert!(path.exists());

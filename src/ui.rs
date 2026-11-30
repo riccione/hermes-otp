@@ -1,4 +1,4 @@
-use crate::render::{Row, print_table};
+use crate::render::{Row, failed_aliases, print_table};
 use console::{Key, Term};
 use std::sync::mpsc;
 use std::thread;
@@ -31,7 +31,7 @@ impl<'a, 'b> Table<'a, 'b> {
         }
     }
 
-    pub fn render(&self) {
+    pub fn render(&self) -> Vec<&'b str> {
         let output = Term::stdout();
         let err = Term::stderr();
 
@@ -42,14 +42,14 @@ impl<'a, 'b> Table<'a, 'b> {
         let _ = output.hide_cursor();
 
         if !output.is_term() {
-            print_table(self.rows, self.is_single_alias, false);
+            let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
+            print_table(self.rows, &otps, self.is_single_alias, false);
             eprintln!("Press any key to exit");
-            return;
+            return failed_aliases(self.rows, &otps);
         }
 
         if !single && !table_fits(height, content_lines) {
-            self.render_pager(&output);
-            return;
+            return self.render_pager(&output);
         }
 
         let (tx, rx) = mpsc::channel();
@@ -61,9 +61,11 @@ impl<'a, 'b> Table<'a, 'b> {
             }
         });
 
-        print_table(self.rows, self.is_single_alias, false);
+        let mut otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
+        print_table(self.rows, &otps, self.is_single_alias, false);
         eprintln!("Press any key to exit");
         let _ = err.move_cursor_up(1);
+        let mut failed = failed_aliases(self.rows, &otps);
 
         loop {
             // Redraw once per second. Records may use different periods, so
@@ -81,19 +83,24 @@ impl<'a, 'b> Table<'a, 'b> {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
 
+            otps = self.rows.iter().map(Row::otp).collect();
+
             if single {
                 let _ = output.move_cursor_up(1);
                 let _ = err.move_cursor_up(1);
             } else {
                 let _ = output.move_cursor_up(self.rows.len() + 2);
             }
-            print_table(self.rows, self.is_single_alias, false);
+            print_table(self.rows, &otps, self.is_single_alias, false);
+            failed = failed_aliases(self.rows, &otps);
         }
+
+        failed
     }
 
     /// Full-screen pager for tables taller than the terminal. Keeps refreshing
     /// the visible window every second while the user scrolls.
-    fn render_pager(&self, output: &Term) {
+    fn render_pager(&self, output: &Term) -> Vec<&'b str> {
         let (tx, rx) = mpsc::channel();
         let term_ref = output.clone();
 
@@ -107,16 +114,18 @@ impl<'a, 'b> Table<'a, 'b> {
 
         let mut offset = 0;
 
-        loop {
+        let failed = loop {
             let (height, _width) = output.size();
             let page = page_size(height);
             let len = self.rows.len();
             offset = clamp_offset(offset, len, page);
             let end = (offset + page).min(len);
 
+            let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
+
             let _ = output.clear_screen();
             let _ = output.move_cursor_to(0, 0);
-            print_table(&self.rows[offset..end], false, false);
+            print_table(&self.rows[offset..end], &otps[offset..end], false, false);
             let _ = output.clear_line();
             println!(
                 "{}-{} of {}  Up/Down scroll  PgUp/PgDn  q quit",
@@ -125,6 +134,8 @@ impl<'a, 'b> Table<'a, 'b> {
                 len
             );
 
+            let failed = failed_aliases(self.rows, &otps);
+
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(Key::ArrowUp) => offset = offset.saturating_sub(1),
                 Ok(Key::ArrowDown) => offset = (offset + 1).min(len.saturating_sub(page)),
@@ -132,14 +143,15 @@ impl<'a, 'b> Table<'a, 'b> {
                 Ok(Key::PageDown) => offset = (offset + page).min(len.saturating_sub(page)),
                 Ok(Key::Home) => offset = 0,
                 Ok(Key::End) => offset = len.saturating_sub(page),
-                Ok(Key::Escape) | Ok(Key::CtrlC) | Ok(Key::Char('q')) => break,
+                Ok(Key::Escape) | Ok(Key::CtrlC) | Ok(Key::Char('q')) => break failed,
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break failed,
             }
-        }
+        };
 
         let _ = output.show_cursor();
+        failed
     }
 }
 

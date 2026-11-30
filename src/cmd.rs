@@ -5,7 +5,7 @@ use crate::file;
 use crate::models::Record;
 use crate::otp;
 use crate::otpauth::OtpAuth;
-use crate::render::{Row, print_json, print_table};
+use crate::render::{Row, failed_aliases, print_json, print_table};
 use crate::ui::Table;
 use nucleo_matcher::{Config, Utf32Str};
 use std::collections::{HashMap, HashSet};
@@ -569,25 +569,22 @@ pub fn ls(
         })
         .collect();
 
-    match format {
-        OutputFormat::Json => print_json(&rows, alias_filter.is_some())?,
+    let failed: Vec<&str> = match format {
+        OutputFormat::Json => {
+            let otps: Vec<Result<String, &str>> = rows.iter().map(Row::otp).collect();
+            print_json(&rows, &otps, alias_filter.is_some())?;
+            failed_aliases(&rows, &otps)
+        }
         OutputFormat::Table => {
             if quiet {
-                print_table(&rows, alias_filter.is_some(), quiet);
+                let otps: Vec<Result<String, &str>> = rows.iter().map(Row::otp).collect();
+                print_table(&rows, &otps, alias_filter.is_some(), quiet);
+                failed_aliases(&rows, &otps)
             } else {
-                let table = Table::new(&rows, alias_filter.is_some());
-                table.render();
+                Table::new(&rows, alias_filter.is_some()).render()
             }
         }
-    }
-
-    // A record that could not produce a code is a failure, even though the
-    // output was already rendered. Report it so scripts can react.
-    let failed: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.otp().is_err())
-        .map(|row| row.alias())
-        .collect();
+    };
 
     if !failed.is_empty() {
         let aliases = failed.join(", ");

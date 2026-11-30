@@ -104,7 +104,7 @@ pub fn add(
     } else {
         let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
             .ok_or("No vault key available.")?;
-        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.as_str().to_string())?
+        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?
     };
 
     codex.records.push(Record::new(
@@ -171,7 +171,7 @@ pub fn update_code(
             &codex.records[index].alias,
         )
         .map_err(|e| match e {
-            crypto::CryptoError::Legacy => e.as_str().to_string(),
+            crypto::CryptoError::Legacy => e.to_string(),
             _ => "Incorrect password. Nothing was changed.".to_string(),
         })?;
         key = Some(unlocked);
@@ -185,7 +185,7 @@ pub fn update_code(
             None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
                 .ok_or("No vault key available.")?,
         };
-        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.as_str().to_string())?
+        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?
     };
 
     let record = &mut codex.records[index];
@@ -226,9 +226,8 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
     .ok_or("No vault key available.")?;
 
     // Only the wrapper changes; record ciphertexts stay untouched.
-    codex.vault = Some(
-        crypto::wrap_vault_key(new_password.as_str(), &key).map_err(|e| e.as_str().to_string())?,
-    );
+    codex.vault =
+        Some(crypto::wrap_vault_key(new_password.as_str(), &key).map_err(|e| e.to_string())?);
 
     save_records_routine(path, &codex)?;
 
@@ -415,7 +414,7 @@ pub fn ls(
                 }
                 Err(e) => {
                     plaintext.push(None);
-                    decrypt_errors.push(Some(e.as_str().to_string()));
+                    decrypt_errors.push(Some(e.to_string()));
                 }
             },
             None => {
@@ -510,8 +509,8 @@ pub fn rename(
         )
         .map_err(|_| "Incorrect password. Nothing was changed.".to_string())?;
 
-        codex.records[index].secret = crypto::encrypt_record(&plaintext, &key, new_alias)
-            .map_err(|e| e.as_str().to_string())?;
+        codex.records[index].secret =
+            crypto::encrypt_record(&plaintext, &key, new_alias).map_err(|e| e.to_string())?;
     }
 
     codex.records[index].alias = new_alias.to_string();
@@ -558,7 +557,7 @@ pub fn add_from_otpauth(
     } else {
         let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
             .ok_or("No vault key available.")?;
-        crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.as_str().to_string())?
+        crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.to_string())?
     };
 
     codex.records.push(Record {
@@ -630,7 +629,7 @@ pub fn add_batch(
         let secret = match &key {
             None => parsed.secret,
             Some(key) => crypto::encrypt_record(&parsed.secret, key, &parsed.alias)
-                .map_err(|e| e.as_str().to_string())?,
+                .map_err(|e| e.to_string())?,
         };
 
         codex.records.push(Record {
@@ -801,7 +800,7 @@ pub fn import(
                         format!("Could not decrypt imported record '{}'.", record.alias)
                     })?;
                 record.secret = crypto::encrypt_record(&plaintext, &destination_key, &record.alias)
-                    .map_err(|e| e.as_str().to_string())?;
+                    .map_err(|e| e.to_string())?;
             }
             converted.push(record);
         }

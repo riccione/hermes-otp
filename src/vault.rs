@@ -75,9 +75,9 @@ pub(crate) fn unlock(
             KeyMode::ExistingOnly => Ok(None),
             KeyMode::CreateIfMissing => {
                 let pass = resolve_vault_password(password)?;
-                let key = crypto::generate_vault_key().map_err(|e| e.as_str().to_string())?;
-                let wrapper = crypto::wrap_vault_key(pass.as_str(), &key)
-                    .map_err(|e| e.as_str().to_string())?;
+                let key = crypto::generate_vault_key().map_err(|e| e.to_string())?;
+                let wrapper =
+                    crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.to_string())?;
                 codex.vault = Some(wrapper);
                 Ok(Some(key))
             }
@@ -92,7 +92,7 @@ pub(crate) fn unlock(
         let record = &codex.records[index];
 
         if !crypto::is_v2(&record.secret) && !crypto::is_v3(&record.secret) {
-            return Err(crypto::CryptoError::Legacy.as_str().to_string());
+            return Err(crypto::CryptoError::Legacy.to_string());
         }
 
         match crypto::decrypt_v2(&record.secret, pass.as_str()) {
@@ -113,16 +113,15 @@ pub(crate) fn unlock(
         };
     }
 
-    let key = crypto::generate_vault_key().map_err(|e| e.as_str().to_string())?;
+    let key = crypto::generate_vault_key().map_err(|e| e.to_string())?;
 
     for (index, secret) in plaintext {
         let alias = codex.records[index].alias.clone();
         codex.records[index].secret =
-            crypto::encrypt_record(&secret, &key, &alias).map_err(|e| e.as_str().to_string())?;
+            crypto::encrypt_record(&secret, &key, &alias).map_err(|e| e.to_string())?;
     }
 
-    codex.vault =
-        Some(crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.as_str().to_string())?);
+    codex.vault = Some(crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.to_string())?);
 
     let backup = file::backup_pre_v3(path).map_err(|e| format!("backup failed: {e}"))?;
     file::write_codex_atomic(path, codex)?;

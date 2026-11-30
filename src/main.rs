@@ -32,9 +32,9 @@ fn main() {
 
 fn fail(error: error::AppError) -> ! {
     if error.exit_code == EXIT_PARTIAL {
-        eprintln!("Warning: {}", error.message);
+        eprintln!("Warning: {error}");
     } else {
-        eprintln!("Error: {}", error.message);
+        eprintln!("Error: {error}");
     }
     std::process::exit(error.exit_code);
 }

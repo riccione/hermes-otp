@@ -9,6 +9,7 @@ use crate::render::{Row, failed_aliases, print_json, print_table};
 use crate::ui::Table;
 use nucleo_matcher::{Config, Utf32Str};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -823,21 +824,22 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), String> {
 
     // A headerless vault exports as a plain array (the old format); a v3 vault
     // exports its wrapped key so it can be restored with the master password.
-    let json = if let Some(vault) = &codex.vault {
-        let envelope = serde_json::json!({
+    let value = if let Some(vault) = &codex.vault {
+        serde_json::json!({
             "version": 3,
             "vault": vault,
             "records": codex.records,
-        });
-        serde_json::to_string_pretty(&envelope)
+        })
     } else {
-        serde_json::to_string_pretty(&codex.records)
-    }
-    .map_err(|e| format!("Serialization error: {e}"))?;
+        serde_json::json!(codex.records)
+    };
 
     file::ensure_dir_exists(output_path).map_err(|e| e.to_string())?;
-    file::overwrite_file_atomic(output_path, &json)
-        .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
+    file::write_atomic(output_path, |file| {
+        serde_json::to_writer_pretty(&mut *file, &value).map_err(std::io::Error::other)?;
+        file.write_all(b"\n")
+    })
+    .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
     file::secure_file(output_path).map_err(|e| e.to_string())?;
 
     println!("Exported {count} records to '{}'.", output_path.display());

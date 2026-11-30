@@ -398,12 +398,6 @@ where
     result
 }
 
-/// Writes `data` atomically, appending a trailing newline.
-pub fn overwrite_file_atomic(path: &Path, data: &str) -> io::Result<()> {
-    let content = format!("{}\n", data.trim());
-    write_atomic(path, |file| file.write_all(content.as_bytes()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{temp_path, write_atomic};

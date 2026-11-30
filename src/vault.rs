@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 /// A resolved password kept in memory only for the duration of the command.
 pub(crate) type Password = Zeroizing<String>;
 
-pub(crate) fn resolve_password(password: &Option<String>) -> Result<Password, String> {
+fn resolve_with_prompt(password: &Option<String>, prompt: &str) -> Result<Password, String> {
     password
         .as_deref()
         .map(|password| Zeroizing::new(password.to_string()))
@@ -19,10 +19,14 @@ pub(crate) fn resolve_password(password: &Option<String>) -> Result<Password, St
         })
         .map(Ok)
         .unwrap_or_else(|| {
-            rpassword::prompt_password("Enter password: ")
+            rpassword::prompt_password(prompt)
                 .map(Zeroizing::new)
                 .map_err(|e| format!("TTY error: {e}"))
         })
+}
+
+pub(crate) fn resolve_password(password: &Option<String>) -> Result<Password, String> {
+    resolve_with_prompt(password, "Enter password: ")
 }
 
 fn resolve_vault_password(password: &Option<Password>) -> Result<Password, String> {
@@ -137,20 +141,7 @@ pub(crate) fn unlock(
 }
 
 pub(crate) fn resolve_current_password(current: &Option<String>) -> Result<Password, String> {
-    current
-        .as_deref()
-        .map(|password| Zeroizing::new(password.to_string()))
-        .or_else(|| {
-            std::env::var("HERMES_OTP_PASSWORD")
-                .ok()
-                .map(Zeroizing::new)
-        })
-        .map(Ok)
-        .unwrap_or_else(|| {
-            rpassword::prompt_password("Enter current password: ")
-                .map(Zeroizing::new)
-                .map_err(|e| format!("TTY error: {e}"))
-        })
+    resolve_with_prompt(current, "Enter current password: ")
 }
 
 pub(crate) fn prompt_new_password() -> Result<Password, String> {

@@ -87,7 +87,7 @@ pub fn add(
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
 
-    let existed = file::file_exists(path);
+    let existed = path.exists();
     let mut codex = if existed {
         file::read_codex(path)?
     } else {
@@ -542,7 +542,7 @@ pub fn add_from_otpauth(
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
 
-    let existed = file::file_exists(path);
+    let existed = path.exists();
     let mut codex = if existed {
         file::read_codex(path)?
     } else {
@@ -599,7 +599,7 @@ pub fn add_batch(
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
 
-    let existed = file::file_exists(path);
+    let existed = path.exists();
     let mut codex = if existed {
         file::read_codex(path)?
     } else {
@@ -739,7 +739,7 @@ pub fn import(
     file::ensure_dir_exists(codex_path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(codex_path)?;
 
-    let existed = file::file_exists(codex_path);
+    let existed = codex_path.exists();
     let mut codex = if existed {
         file::read_codex(codex_path)?
     } else {

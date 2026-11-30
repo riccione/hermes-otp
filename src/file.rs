@@ -114,10 +114,6 @@ pub fn get_default_path() -> Result<PathBuf, String> {
         })
 }
 
-pub fn file_exists(path: &Path) -> bool {
-    path.exists()
-}
-
 /// Exclusive advisory lock protecting the codex for one read-modify-write.
 ///
 /// The lock lives on a sidecar (`<codex>.lock`) because the codex inode is

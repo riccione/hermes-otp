@@ -1,7 +1,8 @@
 use crate::render::{Row, failed_aliases, print_table};
 use console::{Key, Term};
-use std::sync::mpsc;
-use std::thread;
+use std::io;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub(crate) struct Table<'a, 'b> {
@@ -21,6 +22,28 @@ fn page_size(height: u16) -> usize {
 
 fn clamp_offset(offset: usize, len: usize, page: usize) -> usize {
     offset.min(len.saturating_sub(page))
+}
+
+/// Spawns a thread that reads exactly one key and forwards it.
+///
+/// Reading one key per thread makes the handle joinable: once the key has been
+/// sent the thread returns, so `join` cannot block. A looping reader would sit
+/// in `read_key` after delivering a key, making `join` wait for another one.
+fn spawn_key_reader<F>(read: F) -> (JoinHandle<()>, Receiver<Key>)
+where
+    F: FnOnce() -> io::Result<Key> + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+
+    let handle = thread::spawn(move || {
+        if let Ok(key) = read()
+            && key != Key::Unknown
+        {
+            let _ = tx.send(key);
+        }
+    });
+
+    (handle, rx)
 }
 
 impl<'a, 'b> Table<'a, 'b> {
@@ -52,13 +75,9 @@ impl<'a, 'b> Table<'a, 'b> {
             return self.render_pager(&output);
         }
 
-        let (tx, rx) = mpsc::channel();
-        let term_ref = output.clone();
-
-        thread::spawn(move || {
-            if term_ref.read_key().is_ok() {
-                let _ = tx.send(());
-            }
+        let (reader, rx) = spawn_key_reader({
+            let term = output.clone();
+            move || term.read_key()
         });
 
         let mut otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
@@ -77,10 +96,10 @@ impl<'a, 'b> Table<'a, 'b> {
 
                 // The background thread died/disconnected (e.g., non-interactive terminal).
                 // Exit silently instead of looping forever.
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
 
                 // Just a normal timeout. Redraw.
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {}
             }
 
             otps = self.rows.iter().map(Row::otp).collect();
@@ -95,21 +114,20 @@ impl<'a, 'b> Table<'a, 'b> {
             failed = failed_aliases(self.rows, &otps);
         }
 
+        // The reader delivered its one key (or disconnected), so it has
+        // already returned; joining here just releases the thread.
+        drop(rx);
+        let _ = reader.join();
+
         failed
     }
 
     /// Full-screen pager for tables taller than the terminal. Keeps refreshing
     /// the visible window every second while the user scrolls.
     fn render_pager(&self, output: &Term) -> Vec<&'b str> {
-        let (tx, rx) = mpsc::channel();
-        let term_ref = output.clone();
-
-        thread::spawn(move || {
-            while let Ok(key) = term_ref.read_key() {
-                if key == Key::Unknown || tx.send(key).is_err() {
-                    break;
-                }
-            }
+        let (mut reader, mut rx) = spawn_key_reader({
+            let term = output.clone();
+            move || term.read_key()
         });
 
         let mut offset = 0;
@@ -136,17 +154,59 @@ impl<'a, 'b> Table<'a, 'b> {
 
             let failed = failed_aliases(self.rows, &otps);
 
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Key::ArrowUp) => offset = offset.saturating_sub(1),
-                Ok(Key::ArrowDown) => offset = (offset + 1).min(len.saturating_sub(page)),
-                Ok(Key::PageUp) => offset = offset.saturating_sub(page),
-                Ok(Key::PageDown) => offset = (offset + page).min(len.saturating_sub(page)),
-                Ok(Key::Home) => offset = 0,
-                Ok(Key::End) => offset = len.saturating_sub(page),
-                Ok(Key::Escape) | Ok(Key::CtrlC) | Ok(Key::Char('q')) => break failed,
-                Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break failed,
+            // Bind the event first so the borrow of `rx` ends before the arms
+            // drop or replace it.
+            let event = rx.recv_timeout(Duration::from_secs(1));
+            match event {
+                Ok(key) => {
+                    let quit = match key {
+                        Key::ArrowUp => {
+                            offset = offset.saturating_sub(1);
+                            false
+                        }
+                        Key::ArrowDown => {
+                            offset = (offset + 1).min(len.saturating_sub(page));
+                            false
+                        }
+                        Key::PageUp => {
+                            offset = offset.saturating_sub(page);
+                            false
+                        }
+                        Key::PageDown => {
+                            offset = (offset + page).min(len.saturating_sub(page));
+                            false
+                        }
+                        Key::Home => {
+                            offset = 0;
+                            false
+                        }
+                        Key::End => {
+                            offset = len.saturating_sub(page);
+                            false
+                        }
+                        Key::Escape | Key::CtrlC | Key::Char('q') => true,
+                        _ => false,
+                    };
+
+                    // This reader delivered its one key, so it has already
+                    // returned; join it before reading the next key.
+                    drop(rx);
+                    let _ = reader.join();
+                    if quit {
+                        break failed;
+                    }
+
+                    (reader, rx) = spawn_key_reader({
+                        let term = output.clone();
+                        move || term.read_key()
+                    });
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    drop(rx);
+                    let _ = reader.join();
+                    break failed;
+                }
             }
         };
 
@@ -167,7 +227,10 @@ impl Drop for Table<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_offset, page_size, table_fits};
+    use super::{clamp_offset, page_size, spawn_key_reader, table_fits};
+    use console::Key;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
 
     #[test]
     fn table_fit_boundary() {
@@ -187,5 +250,27 @@ mod tests {
         assert_eq!(clamp_offset(30, 50, 20), 30);
         assert_eq!(clamp_offset(40, 50, 20), 30);
         assert_eq!(clamp_offset(10, 5, 20), 0);
+    }
+
+    #[test]
+    fn key_reader_delivers_one_key_and_returns() {
+        let (reader, rx) = spawn_key_reader(|| Ok(Key::Char('x')));
+
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Key::Char('x')
+        );
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn key_reader_disconnects_without_delivering_a_key() {
+        let (reader, rx) = spawn_key_reader(|| Ok(Key::Unknown));
+
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        reader.join().unwrap();
     }
 }

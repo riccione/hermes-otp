@@ -268,7 +268,7 @@ fn perform_backup(path: &Path, extension: &str) -> io::Result<PathBuf> {
     if !path.exists() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Error: No Codex file found to backup.",
+            "No Codex file found to backup.",
         ));
     }
 

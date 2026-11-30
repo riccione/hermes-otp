@@ -1435,6 +1435,21 @@ fn add_help_documents_otp_parameters() -> Result<(), Box<dyn std::error::Error>>
         help.contains("[possible values: sha1, sha256, sha512]"),
         "{help}"
     );
+    assert!(help.contains("Store the secret in plain text"), "{help}");
+
+    Ok(())
+}
+
+#[test]
+fn ls_help_documents_skip_decrypt_semantics() -> Result<(), Box<dyn std::error::Error>> {
+    let output = cargo_bin_cmd!("hermes-otp")
+        .arg("ls")
+        .arg("--help")
+        .output()?;
+    let help = String::from_utf8_lossy(&output.stdout);
+
+    assert!(help.contains("Do not decrypt"), "{help}");
+    assert!(!help.contains("Store the secret in plain text"), "{help}");
 
     Ok(())
 }

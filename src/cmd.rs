@@ -1,3 +1,6 @@
+//! Command orchestration: validates input, locks and reads the codex, and
+//! delegates output to the render and UI layers.
+
 use crate::args::OutputFormat;
 use crate::crypto;
 use crate::error::AppError;
@@ -7,14 +10,12 @@ use crate::otp;
 use crate::otpauth::OtpAuth;
 use crate::render::{Row, failed_aliases, print_json, print_table};
 use crate::ui::Table;
+use crate::vault::{self, KeyMode};
 use nucleo_matcher::{Config, Utf32Str};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
-
-/// A resolved password kept in memory only for the duration of the command.
-type Password = Zeroizing<String>;
 
 /// ASCII case-insensitive substring search without allocating.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
@@ -28,134 +29,6 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-fn get_effective_password(password: &Option<String>) -> Result<Password, String> {
-    password
-        .as_deref()
-        .map(|password| Zeroizing::new(password.to_string()))
-        .or_else(|| {
-            std::env::var("HERMES_OTP_PASSWORD")
-                .ok()
-                .map(Zeroizing::new)
-        })
-        .map(Ok)
-        .unwrap_or_else(|| {
-            rpassword::prompt_password("Enter password: ")
-                .map(Zeroizing::new)
-                .map_err(|e| format!("TTY error: {e}"))
-        })
-}
-
-fn resolve_vault_password(password: &Option<Password>) -> Result<Password, String> {
-    match password {
-        Some(password) => Ok(Zeroizing::new(password.as_str().to_string())),
-        None => get_effective_password(&None),
-    }
-}
-
-/// Whether [`vault_key`] may create a key for a vault that has none yet.
-#[derive(Clone, Copy)]
-enum KeyMode {
-    ExistingOnly,
-    CreateIfMissing,
-}
-
-/// Returns the vault key, unwrapping the header or migrating a v2 vault.
-///
-/// A file without a header and without encrypted records has no key unless
-/// `mode` allows creating one. Migration decrypts every v2 record once with the
-/// master password and rewrites the file atomically after a `pre-v3` snapshot.
-fn vault_key(
-    path: &Path,
-    codex: &mut file::Codex,
-    password: &Option<Password>,
-    mode: KeyMode,
-    quiet: bool,
-) -> Result<Option<crypto::VaultKey>, String> {
-    if let Some(wrapper) = &codex.vault {
-        let pass = resolve_vault_password(password)?;
-        let key = crypto::unwrap_vault_key(wrapper, pass.as_str())
-            .map_err(|_| "Incorrect password. Nothing was changed.".to_string())?;
-        return Ok(Some(key));
-    }
-
-    let encrypted: Vec<usize> = codex
-        .records
-        .iter()
-        .enumerate()
-        .filter(|(_, record)| !record.is_unencrypted)
-        .map(|(index, _)| index)
-        .collect();
-
-    if encrypted.is_empty() {
-        return match mode {
-            KeyMode::ExistingOnly => Ok(None),
-            KeyMode::CreateIfMissing => {
-                let pass = resolve_vault_password(password)?;
-                let key = crypto::generate_vault_key().map_err(|e| e.as_str().to_string())?;
-                let wrapper = crypto::wrap_vault_key(pass.as_str(), &key)
-                    .map_err(|e| e.as_str().to_string())?;
-                codex.vault = Some(wrapper);
-                Ok(Some(key))
-            }
-        };
-    }
-
-    let pass = resolve_vault_password(password)?;
-    let mut plaintext = Vec::with_capacity(encrypted.len());
-    let mut failed = Vec::new();
-
-    for &index in &encrypted {
-        let record = &codex.records[index];
-
-        if !crypto::is_v2(&record.secret) && !crypto::is_v3(&record.secret) {
-            return Err(crypto::CryptoError::Legacy.as_str().to_string());
-        }
-
-        match crypto::decrypt_v2(&record.secret, pass.as_str()) {
-            Ok(secret) => plaintext.push((index, secret)),
-            Err(_) => failed.push(record.alias.as_str()),
-        }
-    }
-
-    if !failed.is_empty() {
-        return if failed.len() == encrypted.len() {
-            Err("Incorrect password. Nothing was changed.".to_string())
-        } else {
-            Err(format!(
-                "could not decrypt record(s) with this password: {}. \
-                 In hermes-otp 0.9.x, run `passwd <alias>` to give them the same password, then retry.",
-                failed.join(", ")
-            ))
-        };
-    }
-
-    let key = crypto::generate_vault_key().map_err(|e| e.as_str().to_string())?;
-
-    for (index, secret) in plaintext {
-        let alias = codex.records[index].alias.clone();
-        codex.records[index].secret =
-            crypto::encrypt_record(&secret, &key, &alias).map_err(|e| e.as_str().to_string())?;
-    }
-
-    codex.vault =
-        Some(crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.as_str().to_string())?);
-
-    let backup = file::backup_pre_v3(path).map_err(|e| format!("backup failed: {e}"))?;
-    file::write_codex_atomic(path, codex)?;
-
-    if !quiet {
-        match backup {
-            Some(backup) => eprintln!(
-                "Migrated records to the vault format; backup at {}",
-                backup.display()
-            ),
-            None => eprintln!("Migrated records to the vault format."),
-        }
-    }
-
-    Ok(Some(key))
 }
 
 /* Validate code - check if it is a valid base32
@@ -208,7 +81,7 @@ pub fn add(
     let pass = if *is_unencrypt {
         None
     } else {
-        Some(get_effective_password(password)?)
+        Some(vault::resolve_password(password)?)
     };
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
@@ -229,7 +102,7 @@ pub fn add(
     let secret = if *is_unencrypt {
         clean_code.clone()
     } else {
-        let key = vault_key(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
             .ok_or("No vault key available.")?;
         crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.as_str().to_string())?
     };
@@ -284,13 +157,13 @@ pub fn update_code(
     // encrypted, even if the replacement will be stored in plaintext (-u).
     let need_password = target_is_encrypted || !*is_unencrypt;
     let pass = need_password
-        .then(|| get_effective_password(password))
+        .then(|| vault::resolve_password(password))
         .transpose()?;
 
     let mut key = None;
 
     if target_is_encrypted {
-        let unlocked = vault_key(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
+        let unlocked = vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
             .ok_or("No vault key available.")?;
         crypto::decrypt_record(
             &codex.records[index].secret,
@@ -309,7 +182,7 @@ pub fn update_code(
     } else {
         let key = match key {
             Some(key) => key,
-            None => vault_key(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+            None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
                 .ok_or("No vault key available.")?,
         };
         crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.as_str().to_string())?
@@ -330,10 +203,10 @@ pub fn update_code(
 pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Result<(), String> {
     // Resolve the passwords before taking the lock so interactive prompts do
     // not block other processes.
-    let current_password = resolve_current_password(current)?;
+    let current_password = vault::resolve_current_password(current)?;
     let new_password = match new {
         Some(password) => Zeroizing::new(password.clone()),
-        None => prompt_new_password()?,
+        None => vault::prompt_new_password()?,
     };
 
     let _lock = file::lock_codex(path)?;
@@ -343,7 +216,7 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
         return Err("No encrypted records in this vault. Nothing to change.".into());
     }
 
-    let key = vault_key(
+    let key = vault::unlock(
         path,
         &mut codex,
         &Some(current_password),
@@ -361,38 +234,6 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
 
     println!("Master password updated.");
     Ok(())
-}
-
-fn resolve_current_password(current: &Option<String>) -> Result<Password, String> {
-    current
-        .as_deref()
-        .map(|password| Zeroizing::new(password.to_string()))
-        .or_else(|| {
-            std::env::var("HERMES_OTP_PASSWORD")
-                .ok()
-                .map(Zeroizing::new)
-        })
-        .map(Ok)
-        .unwrap_or_else(|| {
-            rpassword::prompt_password("Enter current password: ")
-                .map(Zeroizing::new)
-                .map_err(|e| format!("TTY error: {e}"))
-        })
-}
-
-fn prompt_new_password() -> Result<Password, String> {
-    let first = rpassword::prompt_password("Enter new password: ")
-        .map(Zeroizing::new)
-        .map_err(|e| format!("TTY error: {e}"))?;
-    let confirmation = rpassword::prompt_password("Confirm new password: ")
-        .map(Zeroizing::new)
-        .map_err(|e| format!("TTY error: {e}"))?;
-
-    if first.as_str() != confirmation.as_str() {
-        return Err("Passwords do not match.".to_string());
-    }
-
-    Ok(first)
 }
 
 /// Writes the codex after taking the routine `codex.bak` snapshot.
@@ -538,13 +379,13 @@ pub fn ls(
                 .any(|&index| !codex.records[index].is_unencrypted);
 
         let pass = needs_password
-            .then(|| get_effective_password(password))
+            .then(|| vault::resolve_password(password))
             .transpose()?;
 
         // Argon2 runs once here, when the vault key is unwrapped (or a v2
         // vault is migrated); the records themselves only need fast XChaCha20.
         let key = if needs_password {
-            vault_key(path, &mut codex, &pass, KeyMode::ExistingOnly, quiet)?
+            vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, quiet)?
         } else {
             None
         };
@@ -659,8 +500,8 @@ pub fn rename(
     // Encrypted records are bound to their alias, so the ciphertext has to be
     // re-encrypted under the new name.
     if !codex.records[index].is_unencrypted {
-        let pass = get_effective_password(password)?;
-        let key = vault_key(path, &mut codex, &Some(pass), KeyMode::ExistingOnly, false)?
+        let pass = vault::resolve_password(password)?;
+        let key = vault::unlock(path, &mut codex, &Some(pass), KeyMode::ExistingOnly, false)?
             .ok_or("No vault key available.")?;
         let plaintext = crypto::decrypt_record(
             &codex.records[index].secret,
@@ -695,7 +536,7 @@ pub fn add_from_otpauth(
     let pass = if *is_unencrypt {
         None
     } else {
-        Some(get_effective_password(password)?)
+        Some(vault::resolve_password(password)?)
     };
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
@@ -715,7 +556,7 @@ pub fn add_from_otpauth(
     let secret = if *is_unencrypt {
         parsed.secret.clone()
     } else {
-        let key = vault_key(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
             .ok_or("No vault key available.")?;
         crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.as_str().to_string())?
     };
@@ -752,7 +593,7 @@ pub fn add_batch(
     let pass = if *is_unencrypt {
         None
     } else {
-        Some(get_effective_password(password)?)
+        Some(vault::resolve_password(password)?)
     };
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
@@ -778,7 +619,7 @@ pub fn add_batch(
         None
     } else {
         Some(
-            vault_key(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+            vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
                 .ok_or("No vault key available.")?,
         )
     };
@@ -890,7 +731,7 @@ pub fn import(
     // Resolve the import password before taking the lock so an interactive
     // prompt cannot block other processes.
     let import_pass = if source_vault.is_some() {
-        Some(get_effective_password(password)?)
+        Some(vault::resolve_password(password)?)
     } else {
         None
     };
@@ -943,7 +784,7 @@ pub fn import(
         let pass = import_pass.ok_or("Missing password for the imported vault.")?;
         let source_key = crypto::unwrap_vault_key(&source_vault, pass.as_str())
             .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
-        let destination_key = vault_key(
+        let destination_key = vault::unlock(
             codex_path,
             &mut codex,
             &Some(pass),

@@ -7,7 +7,7 @@ use crate::error::AppError;
 use crate::file;
 use crate::models::Record;
 use crate::otp;
-use crate::otpauth::OtpAuth;
+use crate::otpauth;
 use crate::render::{Row, failed_aliases, print_json, print_table};
 use crate::ui::Table;
 use crate::vault::{self, KeyMode};
@@ -529,7 +529,7 @@ pub fn add_from_otpauth(
     is_unencrypt: &bool,
     password: &Option<String>,
 ) -> Result<(), String> {
-    let parsed = OtpAuth::parse(uri)?;
+    let parsed = otpauth::parse(uri)?;
     let alias = parsed.alias.clone();
 
     let pass = if *is_unencrypt {
@@ -586,7 +586,7 @@ pub fn add_batch(
     is_unencrypt: &bool,
     password: &Option<String>,
 ) -> Result<(), String> {
-    let parsed_records = OtpAuth::parse_batch(file_path)?;
+    let parsed_records = otpauth::parse_batch(file_path)?;
     let count = parsed_records.len();
 
     let pass = if *is_unencrypt {

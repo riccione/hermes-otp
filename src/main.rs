@@ -102,8 +102,8 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                     &encryption.password,
                 )?;
             } else {
-                let alias = alias.ok_or("Error: alias is required")?;
-                let code = code.ok_or("Error: code is required")?;
+                let alias = alias.ok_or("alias is required")?;
+                let code = code.ok_or("code is required")?;
 
                 cmd::add(
                     &codex_path,

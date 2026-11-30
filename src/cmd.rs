@@ -95,7 +95,7 @@ pub fn add(
     };
 
     if codex.records.iter().any(|r| r.alias == *alias) {
-        return Err(format!("Error: Alias '{alias}' already exists."));
+        return Err(format!("Alias '{alias}' already exists."));
     }
 
     // encrypt if necessary
@@ -252,7 +252,7 @@ pub fn remove(path: &Path, alias: &str) -> Result<(), String> {
     codex.records.retain(|r| r.alias != alias);
 
     if codex.records.len() == original_len {
-        return Err(format!("Error: No record for '{alias}' found"));
+        return Err(format!("No record for '{alias}' found"));
     }
 
     file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
@@ -550,7 +550,7 @@ pub fn add_from_otpauth(
     };
 
     if codex.records.iter().any(|r| r.alias == alias) {
-        return Err(format!("Error: Alias '{alias}' already exists."));
+        return Err(format!("Alias '{alias}' already exists."));
     }
 
     let secret = if *is_unencrypt {
@@ -609,7 +609,7 @@ pub fn add_batch(
     for parsed in &parsed_records {
         if codex.records.iter().any(|r| r.alias == parsed.alias) {
             return Err(format!(
-                "Error: Alias '{}' already exists. Aborting batch.",
+                "Alias '{}' already exists. Aborting batch.",
                 parsed.alias
             ));
         }
@@ -753,7 +753,7 @@ pub fn import(
             .find(|record| existing.contains(record.alias.as_str()))
         {
             return Err(format!(
-                "Error: Alias '{}' already exists in codex. Aborting import.",
+                "Alias '{}' already exists in codex. Aborting import.",
                 record.alias
             ));
         }
@@ -773,7 +773,7 @@ pub fn import(
 
     if !duplicates.is_empty() {
         return Err(format!(
-            "Error: Duplicate aliases in import file: {}. Aborting.",
+            "Duplicate aliases in import file: {}. Aborting.",
             duplicates.join(", ")
         ));
     }

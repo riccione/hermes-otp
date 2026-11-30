@@ -172,7 +172,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             )?;
         }
 
-        Commands::Config {} => {
+        Commands::Config => {
             if !codex_path.exists() {
                 return Err(
                     format!("Codex file does not exist at {}", codex_path.display()).into(),

@@ -138,7 +138,7 @@ pub enum Commands {
         password: Option<String>,
     },
     /// Show location of codex file
-    Config {},
+    Config,
     /// Print a shell completion script to stdout
     Completions {
         /// Shell to generate completions for

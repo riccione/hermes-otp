@@ -2542,7 +2542,7 @@ fn remove_missing_alias_keeps_the_backup() -> Result<(), Box<dyn std::error::Err
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("No record for 'missing' found"));
+        .stderr(predicate::eq("Error: No record for 'missing' found\n"));
 
     assert_eq!(
         std::fs::read(path)?,

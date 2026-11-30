@@ -290,7 +290,7 @@ significant.
 | `-d, --digits` | 6–8 digits (default `6`). |
 | `-t, --period` | 1–300 seconds (default `30`). |
 | `-p, --path` | Custom path to the codex file. |
-| `-u, --unencrypt` | Store the secret in plain text (debugging only). |
+| `-u, --unencrypt` | `add`/`update`: store the secret in plain text; `ls`: skip decryption (debugging only). |
 | `--password` | Password on the command line (leaks into shell history). |
 | `--new-password` | New master password for `passwd` (leaks into shell history). |
 | `-q, --quiet` | Plain output for scripts: no countdown bar or prompt. |

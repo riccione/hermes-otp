@@ -4,6 +4,7 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
+use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Prefix marking an authenticated v2 payload.
@@ -64,6 +65,14 @@ impl CryptoError {
         }
     }
 }
+
+impl fmt::Display for CryptoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for CryptoError {}
 
 /// True when `secret` is an authenticated v2 payload.
 ///
@@ -483,5 +492,17 @@ mod tests {
         for wrapper in ["v3w$", "v3w$only-two", "v3w$AAAA$BBBB", "v3w$!$!$!"] {
             assert!(unwrap_vault_key(wrapper, PASSWORD).is_err(), "{wrapper}");
         }
+    }
+
+    #[test]
+    fn error_displays_its_message_and_is_an_error() {
+        fn assert_error<E: std::error::Error>() {}
+        assert_error::<CryptoError>();
+
+        assert_eq!(
+            CryptoError::AuthenticationFailed.to_string(),
+            "authentication failed"
+        );
+        assert!(CryptoError::Legacy.to_string().contains("legacy v1 format"));
     }
 }

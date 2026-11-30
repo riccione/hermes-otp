@@ -1,4 +1,5 @@
 use data_encoding::BASE32_NOPAD;
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use totp_lite::{Sha1, Sha256, Sha512, totp_custom};
 
@@ -28,6 +29,14 @@ impl OtpError {
         }
     }
 }
+
+impl fmt::Display for OtpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for OtpError {}
 
 // helper fn to get UNIX timestamp
 fn get_current_timestamp() -> Result<u64, OtpError> {
@@ -330,5 +339,17 @@ mod tests {
     fn normalize_secret_rejects_empty_secrets() {
         assert!(normalize_secret("").is_err());
         assert!(normalize_secret("===").is_err());
+    }
+
+    #[test]
+    fn error_displays_its_message_and_is_an_error() {
+        fn assert_error<E: std::error::Error>() {}
+        assert_error::<OtpError>();
+
+        assert_eq!(
+            OtpError::InvalidDigits.to_string(),
+            "unsupported digit count"
+        );
+        assert_eq!(OtpError::InvalidPeriod.to_string(), "invalid period");
     }
 }

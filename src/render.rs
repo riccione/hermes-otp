@@ -23,8 +23,8 @@ impl<'a> Row<'a> {
     }
 
     /// Alias of this row, used when reporting failed records.
-    pub(crate) fn alias(&self) -> &str {
-        &self.record.alias
+    pub(crate) fn alias(&self) -> &'a str {
+        self.record.alias.as_str()
     }
 
     /// Generates the current code for this row.
@@ -41,11 +41,11 @@ impl<'a> Row<'a> {
             (None, None) => Err(OTP_ERROR_TEXT),
         }
     }
+}
 
-    /// Renders the OTP cell of the row, falling back to an error marker.
-    fn cell(&self) -> String {
-        self.otp().unwrap_or_else(|_| OTP_ERROR_TEXT.to_string())
-    }
+/// Renders a computed OTP result, falling back to the error marker.
+fn cell<'a>(otp: &'a Result<String, &str>) -> &'a str {
+    otp.as_ref().map(String::as_str).unwrap_or(OTP_ERROR_TEXT)
 }
 
 /// Renders the countdown bar for `rem` seconds out of `period`.
@@ -58,10 +58,17 @@ fn progress_bar(rem: u64, period: u64, width: usize) -> String {
     format!("[{0}{1}]", "#".repeat(filled), ".".repeat(empty))
 }
 
-pub(crate) fn print_table(rows: &[Row], is_single_alias: bool, quiet: bool) {
+pub(crate) fn print_table(
+    rows: &[Row],
+    otps: &[Result<String, &str>],
+    is_single_alias: bool,
+    quiet: bool,
+) {
+    debug_assert_eq!(rows.len(), otps.len());
+
     if is_single_alias && rows.len() == 1 {
         let row = &rows[0];
-        let otp = row.cell();
+        let otp = cell(&otps[0]);
         if !quiet {
             let period = row.record.period as u64;
             let rem = otp::get_remaining_seconds(period);
@@ -72,8 +79,8 @@ pub(crate) fn print_table(rows: &[Row], is_single_alias: bool, quiet: bool) {
     } else {
         println!("{0: <15} | {1: <10} | {2: <4}", "Alias", "OTP", "Rem");
         println!("{:-<15}-|-{:-<10}-|-{:-<4}", "", "", "");
-        for row in rows {
-            let otp = row.cell();
+        for (row, otp) in rows.iter().zip(otps) {
+            let otp = cell(otp);
             let period = row.record.period as u64;
             let rem = otp::get_remaining_seconds(period);
             let bar = if quiet {
@@ -92,12 +99,12 @@ pub(crate) fn print_table(rows: &[Row], is_single_alias: bool, quiet: bool) {
     }
 }
 
-fn row_to_json(row: &Row) -> serde_json::Value {
+fn row_to_json(row: &Row, otp: &Result<String, &str>) -> serde_json::Value {
     let rem = otp::get_remaining_seconds(row.record.period as u64);
 
-    let (otp, error) = match row.otp() {
-        Ok(otp) => (otp, None),
-        Err(e) => (OTP_ERROR_TEXT.to_string(), Some(e)),
+    let (otp, error) = match otp {
+        Ok(otp) => (otp.as_str(), None),
+        Err(e) => (OTP_ERROR_TEXT, Some(*e)),
     };
 
     let mut entry = serde_json::json!({
@@ -118,8 +125,18 @@ fn row_to_json(row: &Row) -> serde_json::Value {
 
 /// Prints rows as JSON. A single alias that matches exactly one record is
 /// printed as an object, so `jq .otp` works without indexing.
-pub(crate) fn print_json(rows: &[Row], single: bool) -> Result<(), String> {
-    let entries: Vec<serde_json::Value> = rows.iter().map(row_to_json).collect();
+pub(crate) fn print_json(
+    rows: &[Row],
+    otps: &[Result<String, &str>],
+    single: bool,
+) -> Result<(), String> {
+    debug_assert_eq!(rows.len(), otps.len());
+
+    let entries: Vec<serde_json::Value> = rows
+        .iter()
+        .zip(otps)
+        .map(|(row, otp)| row_to_json(row, otp))
+        .collect();
 
     let output = if single && entries.len() == 1 {
         entries[0].clone()
@@ -138,6 +155,15 @@ pub(crate) fn print_json(rows: &[Row], single: bool) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Aliases whose OTP computation failed, in record order.
+pub(crate) fn failed_aliases<'a>(rows: &[Row<'a>], otps: &[Result<String, &str>]) -> Vec<&'a str> {
+    rows.iter()
+        .zip(otps)
+        .filter(|(_, otp)| otp.is_err())
+        .map(|(row, _)| row.alias())
+        .collect()
 }
 
 #[cfg(test)]

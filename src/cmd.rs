@@ -8,6 +8,7 @@ use crate::otpauth::OtpAuth;
 use crate::render::{Row, print_json, print_table};
 use crate::ui::Table;
 use nucleo_matcher::{Config, Utf32Str};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// ASCII case-insensitive substring search without allocating.
@@ -879,8 +880,12 @@ pub fn import(
         file::Codex::default()
     };
 
-    for record in &imported {
-        if codex.records.iter().any(|r| r.alias == record.alias) {
+    {
+        let existing: HashSet<&str> = codex.records.iter().map(|r| r.alias.as_str()).collect();
+        if let Some(record) = imported
+            .iter()
+            .find(|record| existing.contains(record.alias.as_str()))
+        {
             return Err(format!(
                 "Error: Alias '{}' already exists in codex. Aborting import.",
                 record.alias
@@ -888,11 +893,16 @@ pub fn import(
         }
     }
 
+    let mut last_seen: HashMap<&str, usize> = HashMap::with_capacity(imported.len());
+    for (index, record) in imported.iter().enumerate() {
+        last_seen.insert(record.alias.as_str(), index);
+    }
+
     let duplicates: Vec<&str> = imported
         .iter()
         .enumerate()
-        .filter(|(i, r)| imported.iter().skip(i + 1).any(|r2| r2.alias == r.alias))
-        .map(|(_, r)| r.alias.as_str())
+        .filter(|(index, record)| last_seen[record.alias.as_str()] != *index)
+        .map(|(_, record)| record.alias.as_str())
         .collect();
 
     if !duplicates.is_empty() {

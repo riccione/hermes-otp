@@ -543,6 +543,57 @@ fn import_rejects_duplicate_alias() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn import_rejects_duplicate_aliases_in_file() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    let records = serde_json::json!([
+        {
+            "alias": "dup",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000000
+        },
+        {
+            "alias": "other",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000001
+        },
+        {
+            "alias": "dup",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000002
+        }
+    ]);
+    std::fs::write(json_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(codex.path())
+        .arg("import")
+        .arg(json_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Duplicate aliases in import file: dup",
+        ));
+
+    assert!(std::fs::read_to_string(codex.path())?.is_empty());
+
+    Ok(())
+}
+
+#[test]
 fn import_rejects_invalid_json() -> Result<(), Box<dyn std::error::Error>> {
     let codex = NamedTempFile::new()?;
     let json_file = NamedTempFile::new()?;

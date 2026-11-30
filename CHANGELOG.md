@@ -1,3 +1,34 @@
+## [1.0.3] - 2026-11-30
+
+### Bug Fixes
+
+- *(cmd)* Handle JSON output errors instead of panicking
+- *(otpauth)* Validate and normalize URI secrets
+- *(file)* Harden atomic writes against planted temp files
+- *(file)* Fsync the directory after rename
+- *(ui)* Page tall tables instead of freezing the counters
+
+### Documentation
+
+- *(readme)* Document the tall-table pager
+
+### Performance
+
+- *(otp)* Match OTP algorithms without allocating
+- *(cmd)* Avoid cloning a record when adding
+- *(cmd)* Match aliases without allocating
+
+### Refactor
+
+- *(otp)* Centralize Base32 secret normalization
+- *(render)* Extract table and JSON rendering from cmd
+
+### Testing
+
+- Cover ls JSON with a closed pipe
+- Cover URI secret validation
+- Cover case-insensitive alias matching
+- Cover failed remove keeping the backup
 ## [1.0.2] - 2026-11-27
 
 ### Bug Fixes
@@ -12,6 +43,10 @@
 ### Documentation
 
 - *(readme)* Document the codex write lock
+
+### Miscellaneous Tasks
+
+- Release hermes-otp version 1.0.2
 
 ### Refactor
 

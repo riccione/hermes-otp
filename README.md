@@ -216,6 +216,9 @@ We believe in being honest about cryptography.
   anything is written, so a typo cannot re-key or corrupt the file.
 - **Passwords are never stored:** resolution order is `--password` →
   `HERMES_OTP_PASSWORD` → interactive prompt.
+- **Memory wiping:** vault keys and Argon2-derived key material are zeroized
+  when dropped (including the XChaCha20 cipher state), and resolved password
+  copies are wiped after each command.
 
 ### Concurrency
 

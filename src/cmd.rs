@@ -10,6 +10,10 @@ use crate::ui::Table;
 use nucleo_matcher::{Config, Utf32Str};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use zeroize::Zeroizing;
+
+/// A resolved password kept in memory only for the duration of the command.
+type Password = Zeroizing<String>;
 
 /// ASCII case-insensitive substring search without allocating.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
@@ -25,15 +29,28 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-fn get_effective_password(password: &Option<String>) -> Result<String, String> {
+fn get_effective_password(password: &Option<String>) -> Result<Password, String> {
     password
         .as_deref()
-        .map(String::from)
-        .or_else(|| std::env::var("HERMES_OTP_PASSWORD").ok())
+        .map(|password| Zeroizing::new(password.to_string()))
+        .or_else(|| {
+            std::env::var("HERMES_OTP_PASSWORD")
+                .ok()
+                .map(Zeroizing::new)
+        })
         .map(Ok)
         .unwrap_or_else(|| {
-            rpassword::prompt_password("Enter password: ").map_err(|e| format!("TTY error: {e}"))
+            rpassword::prompt_password("Enter password: ")
+                .map(Zeroizing::new)
+                .map_err(|e| format!("TTY error: {e}"))
         })
+}
+
+fn resolve_vault_password(password: &Option<Password>) -> Result<Password, String> {
+    match password {
+        Some(password) => Ok(Zeroizing::new(password.as_str().to_string())),
+        None => get_effective_password(&None),
+    }
 }
 
 /// Whether [`vault_key`] may create a key for a vault that has none yet.
@@ -51,13 +68,13 @@ enum KeyMode {
 fn vault_key(
     path: &Path,
     codex: &mut file::Codex,
-    password: &Option<String>,
+    password: &Option<Password>,
     mode: KeyMode,
     quiet: bool,
 ) -> Result<Option<crypto::VaultKey>, String> {
     if let Some(wrapper) = &codex.vault {
-        let pass = get_effective_password(password)?;
-        let key = crypto::unwrap_vault_key(wrapper, &pass)
+        let pass = resolve_vault_password(password)?;
+        let key = crypto::unwrap_vault_key(wrapper, pass.as_str())
             .map_err(|_| "Incorrect password. Nothing was changed.".to_string())?;
         return Ok(Some(key));
     }
@@ -74,17 +91,17 @@ fn vault_key(
         return match mode {
             KeyMode::ExistingOnly => Ok(None),
             KeyMode::CreateIfMissing => {
-                let pass = get_effective_password(password)?;
+                let pass = resolve_vault_password(password)?;
                 let key = crypto::generate_vault_key().map_err(|e| e.as_str().to_string())?;
-                let wrapper =
-                    crypto::wrap_vault_key(&pass, &key).map_err(|e| e.as_str().to_string())?;
+                let wrapper = crypto::wrap_vault_key(pass.as_str(), &key)
+                    .map_err(|e| e.as_str().to_string())?;
                 codex.vault = Some(wrapper);
                 Ok(Some(key))
             }
         };
     }
 
-    let pass = get_effective_password(password)?;
+    let pass = resolve_vault_password(password)?;
     let mut plaintext = Vec::with_capacity(encrypted.len());
     let mut failed = Vec::new();
 
@@ -95,7 +112,7 @@ fn vault_key(
             return Err(crypto::CryptoError::Legacy.as_str().to_string());
         }
 
-        match crypto::decrypt_v2(&record.secret, &pass) {
+        match crypto::decrypt_v2(&record.secret, pass.as_str()) {
             Ok(secret) => plaintext.push((index, secret)),
             Err(_) => failed.push(record.alias.as_str()),
         }
@@ -121,7 +138,8 @@ fn vault_key(
             crypto::encrypt_record(&secret, &key, &alias).map_err(|e| e.as_str().to_string())?;
     }
 
-    codex.vault = Some(crypto::wrap_vault_key(&pass, &key).map_err(|e| e.as_str().to_string())?);
+    codex.vault =
+        Some(crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.as_str().to_string())?);
 
     let backup = file::backup_pre_v3(path).map_err(|e| format!("backup failed: {e}"))?;
     file::write_codex_atomic(path, codex)?;
@@ -313,7 +331,7 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
     // not block other processes.
     let current_password = resolve_current_password(current)?;
     let new_password = match new {
-        Some(password) => password.clone(),
+        Some(password) => Zeroizing::new(password.clone()),
         None => prompt_new_password()?,
     };
 
@@ -334,8 +352,9 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
     .ok_or("No vault key available.")?;
 
     // Only the wrapper changes; record ciphertexts stay untouched.
-    codex.vault =
-        Some(crypto::wrap_vault_key(&new_password, &key).map_err(|e| e.as_str().to_string())?);
+    codex.vault = Some(
+        crypto::wrap_vault_key(new_password.as_str(), &key).map_err(|e| e.as_str().to_string())?,
+    );
 
     save_records_routine(path, &codex)?;
 
@@ -343,25 +362,32 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
     Ok(())
 }
 
-fn resolve_current_password(current: &Option<String>) -> Result<String, String> {
+fn resolve_current_password(current: &Option<String>) -> Result<Password, String> {
     current
         .as_deref()
-        .map(String::from)
-        .or_else(|| std::env::var("HERMES_OTP_PASSWORD").ok())
+        .map(|password| Zeroizing::new(password.to_string()))
+        .or_else(|| {
+            std::env::var("HERMES_OTP_PASSWORD")
+                .ok()
+                .map(Zeroizing::new)
+        })
         .map(Ok)
         .unwrap_or_else(|| {
             rpassword::prompt_password("Enter current password: ")
+                .map(Zeroizing::new)
                 .map_err(|e| format!("TTY error: {e}"))
         })
 }
 
-fn prompt_new_password() -> Result<String, String> {
+fn prompt_new_password() -> Result<Password, String> {
     let first = rpassword::prompt_password("Enter new password: ")
+        .map(Zeroizing::new)
         .map_err(|e| format!("TTY error: {e}"))?;
     let confirmation = rpassword::prompt_password("Confirm new password: ")
+        .map(Zeroizing::new)
         .map_err(|e| format!("TTY error: {e}"))?;
 
-    if first != confirmation {
+    if first.as_str() != confirmation.as_str() {
         return Err("Passwords do not match.".to_string());
     }
 
@@ -913,7 +939,7 @@ pub fn import(
     // have to be re-encrypted under the destination vault key.
     let imported = if let Some(source_vault) = source_vault {
         let pass = import_pass.ok_or("Missing password for the imported vault.")?;
-        let source_key = crypto::unwrap_vault_key(&source_vault, &pass)
+        let source_key = crypto::unwrap_vault_key(&source_vault, pass.as_str())
             .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
         let destination_key = vault_key(
             codex_path,

@@ -1,3 +1,5 @@
+//! Non-interactive rendering: rows, tables, and JSON.
+
 use crate::models::Record;
 use crate::otp;
 use std::io::Write;

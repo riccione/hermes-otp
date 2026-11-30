@@ -1,3 +1,5 @@
+//! Interactive terminal rendering: live redraw and the full-screen pager.
+
 use crate::render::{Row, failed_aliases, print_table};
 use console::{Key, Term};
 use std::io;

@@ -11,6 +11,7 @@ mod otp;
 mod otpauth;
 mod render;
 mod ui;
+mod vault;
 
 use args::{Cli, Commands};
 use clap::{CommandFactory, Parser};

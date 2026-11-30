@@ -78,6 +78,34 @@ fn fail_add_missing_args() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn config_reports_path_and_rejects_missing_file() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(predicate::eq(format!("{}\n", path.display())));
+
+    let missing = NamedTempFile::new()?;
+    let missing_path = missing.path().to_path_buf();
+    drop(missing);
+
+    hermes(&missing_path)
+        .arg("config")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::eq(format!(
+            "Error: Codex file does not exist at {}\n",
+            missing_path.display()
+        )));
+
+    Ok(())
+}
+
+#[test]
 fn add_remove_isolated_flow() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
     let path = file.path();

@@ -173,10 +173,13 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
         }
 
         Commands::Config {} => {
-            codex_path
-                .exists()
-                .then(|| println!("{}", codex_path.display()))
-                .ok_or_else(|| format!("Codex file does not exists at {}", codex_path.display()))?;
+            if !codex_path.exists() {
+                return Err(
+                    format!("Codex file does not exist at {}", codex_path.display()).into(),
+                );
+            }
+
+            println!("{}", codex_path.display());
         }
 
         Commands::Completions { shell } => {

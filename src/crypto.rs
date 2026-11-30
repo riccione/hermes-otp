@@ -4,6 +4,7 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Prefix marking an authenticated v2 payload.
 pub const V2_PREFIX: &str = "v2$";
@@ -15,7 +16,14 @@ pub const V3_PREFIX: &str = "v3$";
 pub const V3_WRAP_PREFIX: &str = "v3w$";
 
 /// A random symmetric key shared by every record in a vault.
-pub type VaultKey = [u8; KEY_LEN];
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct VaultKey([u8; KEY_LEN]);
+
+impl AsRef<[u8]> for VaultKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
@@ -70,15 +78,15 @@ pub fn is_v3(secret: &str) -> bool {
     secret.starts_with(V3_PREFIX)
 }
 
-fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
+fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     let params =
         Params::new(M_COST, T_COST, P_COST, Some(KEY_LEN)).map_err(|_| CryptoError::Kdf)?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
-    let mut key = [0u8; KEY_LEN];
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     // The password is used exactly as provided; it is deliberately not trimmed.
     argon2
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, &mut key[..])
         .map_err(|_| CryptoError::Kdf)?;
 
     Ok(key)
@@ -99,7 +107,7 @@ pub fn encrypt_v2(secret: &str, password: &str) -> Result<String, CryptoError> {
     getrandom::fill(&mut nonce_bytes).map_err(|_| CryptoError::Random)?;
 
     let key = derive_key(password, &salt)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| CryptoError::Kdf)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| CryptoError::Kdf)?;
     let nonce = XNonce::from(nonce_bytes);
 
     let ciphertext = cipher
@@ -139,7 +147,7 @@ pub fn decrypt_v2(payload: &str, password: &str) -> Result<String, CryptoError> 
         .map_err(|_| CryptoError::InvalidFormat)?;
 
     let key = derive_key(password, &salt)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| CryptoError::Kdf)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| CryptoError::Kdf)?;
     let nonce = XNonce::from(nonce_array);
 
     let plaintext = cipher
@@ -187,9 +195,9 @@ fn open(key: &[u8], nonce: &[u8], ciphertext: &[u8], aad: &[u8]) -> Result<Vec<u
 
 /// Generates a fresh random vault key.
 pub fn generate_vault_key() -> Result<VaultKey, CryptoError> {
-    let mut key = [0u8; KEY_LEN];
-    getrandom::fill(&mut key).map_err(|_| CryptoError::Random)?;
-    Ok(key)
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    getrandom::fill(&mut key[..]).map_err(|_| CryptoError::Random)?;
+    Ok(VaultKey(*key))
 }
 
 /// Wraps `key` with a master password using Argon2id and XChaCha20-Poly1305.
@@ -203,7 +211,7 @@ pub fn wrap_vault_key(password: &str, key: &VaultKey) -> Result<String, CryptoEr
     getrandom::fill(&mut nonce).map_err(|_| CryptoError::Random)?;
 
     let kek = derive_key(password, &salt)?;
-    let ciphertext = seal(&kek, &nonce, key, VAULT_KEY_AAD)?;
+    let ciphertext = seal(&kek[..], &nonce, key.as_ref(), VAULT_KEY_AAD)?;
 
     Ok(format!(
         "{V3_WRAP_PREFIX}{}${}${}",
@@ -234,12 +242,14 @@ pub fn unwrap_vault_key(wrapper: &str, password: &str) -> Result<VaultKey, Crypt
     }
 
     let kek = derive_key(password, &salt)?;
-    let plaintext = open(&kek, &nonce, &ciphertext, VAULT_KEY_AAD)?;
+    let plaintext = Zeroizing::new(open(&kek[..], &nonce, &ciphertext, VAULT_KEY_AAD)?);
 
-    plaintext
+    let key: [u8; KEY_LEN] = plaintext
         .as_slice()
         .try_into()
-        .map_err(|_| CryptoError::InvalidFormat)
+        .map_err(|_| CryptoError::InvalidFormat)?;
+
+    Ok(VaultKey(key))
 }
 
 /// Encrypts a record with the vault key, binding it to `alias` as associated
@@ -248,7 +258,7 @@ pub fn encrypt_record(secret: &str, key: &VaultKey, alias: &str) -> Result<Strin
     let mut nonce = [0u8; NONCE_LEN];
     getrandom::fill(&mut nonce).map_err(|_| CryptoError::Random)?;
 
-    let ciphertext = seal(key, &nonce, secret.as_bytes(), alias.as_bytes())?;
+    let ciphertext = seal(key.as_ref(), &nonce, secret.as_bytes(), alias.as_bytes())?;
 
     Ok(format!(
         "{V3_PREFIX}{}${}",
@@ -272,7 +282,7 @@ pub fn decrypt_record(payload: &str, key: &VaultKey, alias: &str) -> Result<Stri
     let nonce = STANDARD.decode(parts[0]).map_err(|_| CryptoError::Base64)?;
     let ciphertext = STANDARD.decode(parts[1]).map_err(|_| CryptoError::Base64)?;
 
-    let plaintext = open(key, &nonce, &ciphertext, alias.as_bytes())?;
+    let plaintext = open(key.as_ref(), &nonce, &ciphertext, alias.as_bytes())?;
     String::from_utf8(plaintext).map_err(|_| CryptoError::InvalidUtf8)
 }
 
@@ -426,7 +436,10 @@ mod tests {
         let key = generate_vault_key().unwrap();
         let wrapper = wrap_vault_key(PASSWORD, &key).unwrap();
 
-        assert_eq!(unwrap_vault_key(&wrapper, PASSWORD).unwrap(), key);
+        assert_eq!(
+            unwrap_vault_key(&wrapper, PASSWORD).unwrap().as_ref(),
+            key.as_ref()
+        );
         assert!(matches!(
             unwrap_vault_key(&wrapper, "wrong password"),
             Err(CryptoError::AuthenticationFailed)

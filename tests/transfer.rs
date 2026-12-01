@@ -99,7 +99,7 @@ fn import_rejects_duplicate_alias() -> Result<(), Box<dyn std::error::Error>> {
 
     hermes(codex.path())
         .arg("add")
-        .args(["existing", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["existing", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
@@ -204,13 +204,19 @@ fn import_honors_sha256_8_digits_60s() -> Result<(), Box<dyn std::error::Error>>
             "otpauth://totp/Enterprise:alice?secret=JBSWY3DPEHPK3PXP&issuer=Enterprise\
              &algorithm=SHA256&digits=8&period=60",
         )
-        .arg("-u")
+        .args(["--password", PASSWORD])
         .assert()
         .success();
 
     let output = hermes(path)
         .arg("ls")
-        .args(["Enterprise:alice", "--format", "json"])
+        .args([
+            "Enterprise:alice",
+            "--password",
+            PASSWORD,
+            "--format",
+            "json",
+        ])
         .output()?;
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
@@ -241,7 +247,6 @@ fn import_rejects_invalid_digits() -> Result<(), Box<dyn std::error::Error>> {
         .arg("add")
         .arg("--otpauth")
         .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&digits=9")
-        .arg("-u")
         .assert()
         .failure()
         .code(1)
@@ -261,7 +266,6 @@ fn import_rejects_invalid_period() -> Result<(), Box<dyn std::error::Error>> {
         .arg("add")
         .arg("--otpauth")
         .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&period=0")
-        .arg("-u")
         .assert()
         .failure()
         .code(1)
@@ -280,7 +284,6 @@ fn import_rejects_invalid_algorithm() -> Result<(), Box<dyn std::error::Error>> 
         .arg("add")
         .arg("--otpauth")
         .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&algorithm=md5")
-        .arg("-u")
         .assert()
         .failure()
         .code(1)

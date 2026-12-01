@@ -122,19 +122,19 @@ fn add_defaults_to_sha1_6_30() -> Result<(), Box<dyn std::error::Error>> {
 
     hermes(path)
         .arg("add")
-        .args(["defaults", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["defaults", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
     let json = export_json(path)?;
-    let record = &json.as_array().unwrap()[0];
+    let record = &json["records"].as_array().unwrap()[0];
     assert_eq!(record["algorithm"], "sha1");
     assert_eq!(record["digits"], 6);
     assert_eq!(record["period"], 30);
 
     let output = hermes(path)
         .arg("ls")
-        .args(["defaults", "--format", "json"])
+        .args(["defaults", "--password", PASSWORD, "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(entry["otp"].as_str().unwrap().len(), 6);
@@ -149,13 +149,13 @@ fn add_accepts_custom_otp_parameters() -> Result<(), Box<dyn std::error::Error>>
 
     hermes(path)
         .arg("add")
-        .args(["custom", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["custom", "-c", CODE, "--password", PASSWORD])
         .args(["--algorithm", "sha256", "--digits", "8", "--period", "60"])
         .assert()
         .success();
 
     let json = export_json(path)?;
-    let record = &json.as_array().unwrap()[0];
+    let record = &json["records"].as_array().unwrap()[0];
     assert_eq!(record["algorithm"], "sha256");
     assert_eq!(record["digits"], 8);
     assert_eq!(record["period"], 60);
@@ -163,7 +163,7 @@ fn add_accepts_custom_otp_parameters() -> Result<(), Box<dyn std::error::Error>>
     // the code is generated with the custom parameters immediately
     let output = hermes(path)
         .arg("ls")
-        .args(["custom", "--format", "json"])
+        .args(["custom", "--password", PASSWORD, "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
 
@@ -184,7 +184,7 @@ fn add_rejects_invalid_otp_parameters() -> Result<(), Box<dyn std::error::Error>
 
     hermes(path)
         .arg("add")
-        .args(["bad", "-c", CODE, "-u", "--digits", "5"])
+        .args(["bad", "-c", CODE, "--digits", "5"])
         .assert()
         .failure()
         .code(1)
@@ -192,7 +192,7 @@ fn add_rejects_invalid_otp_parameters() -> Result<(), Box<dyn std::error::Error>
 
     hermes(path)
         .arg("add")
-        .args(["bad", "-c", CODE, "-u", "--period", "0"])
+        .args(["bad", "-c", CODE, "--period", "0"])
         .assert()
         .failure()
         .code(1)
@@ -201,7 +201,7 @@ fn add_rejects_invalid_otp_parameters() -> Result<(), Box<dyn std::error::Error>
     // --algorithm is a clap value enum, so it is rejected before our code
     hermes(path)
         .arg("add")
-        .args(["bad", "-c", CODE, "-u", "--algorithm", "md5"])
+        .args(["bad", "-c", CODE, "--algorithm", "md5"])
         .assert()
         .failure()
         .code(2)
@@ -219,13 +219,13 @@ fn add_accepts_otpauth_uri_via_code() -> Result<(), Box<dyn std::error::Error>> 
         .arg("add")
         .arg("-c")
         .arg(OTPAUTH_URI)
-        .arg("-u")
+        .args(["--password", PASSWORD])
         .assert()
         .success();
 
     let output = hermes(path)
         .arg("ls")
-        .args(["URI:alice", "--format", "json"])
+        .args(["URI:alice", "--password", PASSWORD, "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
 
@@ -244,7 +244,6 @@ fn add_rejects_mixing_uri_with_parameters() -> Result<(), Box<dyn std::error::Er
         .arg("add")
         .arg("-c")
         .arg(OTPAUTH_URI)
-        .arg("-u")
         .args(["--digits", "8"])
         .assert()
         .failure()
@@ -253,7 +252,7 @@ fn add_rejects_mixing_uri_with_parameters() -> Result<(), Box<dyn std::error::Er
 
     hermes(path)
         .arg("add")
-        .args(["myalias", "-c", OTPAUTH_URI, "-u"])
+        .args(["myalias", "-c", OTPAUTH_URI])
         .assert()
         .failure()
         .code(1)
@@ -278,7 +277,28 @@ fn add_help_documents_otp_parameters() -> Result<(), Box<dyn std::error::Error>>
         help.contains("[possible values: sha1, sha256, sha512]"),
         "{help}"
     );
-    assert!(help.contains("Store the secret in plain text"), "{help}");
+    assert!(!help.contains("--unencrypt"), "{help}");
+
+    Ok(())
+}
+
+#[test]
+fn add_and_update_reject_the_removed_unencrypt_flag() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+
+    hermes(file.path())
+        .args(["add", "x", "-c", CODE, "-u"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("unexpected argument"));
+
+    hermes(file.path())
+        .args(["update", "x", "-c", CODE, "-u"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("unexpected argument"));
 
     Ok(())
 }
@@ -326,12 +346,11 @@ fn plaintext_records_live_alongside_a_vault() -> Result<(), Box<dyn std::error::
         .assert()
         .success();
 
-    // plaintext records need no master password
-    hermes(path)
-        .arg("add")
-        .args(["plain", "-c", CODE, "-u"])
-        .assert()
-        .success();
+    // legacy plaintext records still need no master password
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
 
     hermes(path)
         .arg("ls")
@@ -375,37 +394,6 @@ fn add_imports_an_encrypted_batch() -> Result<(), Box<dyn std::error::Error>> {
     let content = std::fs::read_to_string(path)?;
     assert!(content.starts_with("{\"version\":3"));
     assert!(content.contains("\"v3$"));
-
-    Ok(())
-}
-
-#[test]
-fn add_imports_a_plaintext_batch() -> Result<(), Box<dyn std::error::Error>> {
-    let file = NamedTempFile::new()?;
-    let path = file.path();
-    let batch = otpauth_batch_file()?;
-
-    hermes(path)
-        .arg("add")
-        .arg("--import")
-        .arg(batch.path())
-        .arg("-u")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Successfully imported 2 records."));
-
-    for alias in ["Example:alice", "Example:bob"] {
-        hermes(path)
-            .arg("ls")
-            .args([alias, "-q"])
-            .assert()
-            .success()
-            .stdout(predicate::str::is_match("^[0-9]{6}")?);
-    }
-
-    let content = std::fs::read_to_string(path)?;
-    assert!(!content.contains("v3$"));
-    assert!(content.contains("\"is_unencrypted\":true"));
 
     Ok(())
 }
@@ -465,19 +453,17 @@ fn add_otpauth_normalizes_a_lowercase_secret() -> Result<(), Box<dyn std::error:
         .arg("add")
         .arg("--otpauth")
         .arg("otpauth://totp/App:user?secret=jbswy3dpehpk3pxp")
-        .arg("-u")
+        .args(["--password", PASSWORD])
         .assert()
         .success();
 
     let content = std::fs::read_to_string(path)?;
-    assert!(
-        content.contains(r#""secret":"JBSWY3DPEHPK3PXP""#),
-        "{content}"
-    );
+    assert!(content.starts_with("{\"version\":3"), "{content}");
+    assert!(content.contains("\"v3$"), "{content}");
 
     hermes(path)
         .arg("ls")
-        .args(["App:user", "-q"])
+        .args(["App:user", "-q", "--password", PASSWORD])
         .assert()
         .success()
         .stdout(predicate::str::is_match("^[0-9]{6}")?);

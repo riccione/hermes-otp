@@ -65,3 +65,33 @@ pub fn codex_with_bad_line(bad_line: &str) -> Result<NamedTempFile, Box<dyn std:
 
     Ok(file)
 }
+
+/// A plaintext record, as found in pre-v3 vaults or array imports.
+pub fn plaintext_record(alias: &str, secret: &str, created_at: u64) -> serde_json::Value {
+    serde_json::json!({
+        "alias": alias,
+        "secret": secret,
+        "is_unencrypted": true,
+        "algorithm": "sha1",
+        "digits": 6,
+        "period": 30,
+        "created_at": created_at
+    })
+}
+
+/// Imports plaintext records through the array import path.
+pub fn import_plaintext(
+    path: &std::path::Path,
+    records: serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    std::fs::write(file.path(), serde_json::to_string(&records)?)?;
+
+    hermes(path)
+        .arg("import")
+        .arg(file.path())
+        .assert()
+        .success();
+
+    Ok(())
+}

@@ -10,10 +10,13 @@ pub fn update_code(
     path: &Path,
     alias: &str,
     new_code: &str,
-    is_unencrypt: &bool,
     password: &Option<String>,
 ) -> Result<(), String> {
     let clean_code = otp::normalize_secret(new_code)?;
+
+    // Resolve the password before taking the lock so an interactive prompt
+    // cannot block other processes.
+    let pass = Some(vault::resolve_password(password)?);
 
     let _lock = file::lock_codex(path)?;
 
@@ -26,13 +29,6 @@ pub fn update_code(
         .ok_or_else(|| format!("No record for '{alias}' found."))?;
 
     let target_is_encrypted = !codex.records[index].is_unencrypted;
-
-    // The master password is needed to prove access whenever the record is
-    // encrypted, even if the replacement will be stored in plaintext (-u).
-    let need_password = target_is_encrypted || !*is_unencrypt;
-    let pass = need_password
-        .then(|| vault::resolve_password(password))
-        .transpose()?;
 
     let mut key = None;
 
@@ -51,20 +47,18 @@ pub fn update_code(
         key = Some(unlocked);
     }
 
-    let secret = if *is_unencrypt {
-        clean_code
-    } else {
-        let key = match key {
-            Some(key) => key,
-            None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-                .ok_or("No vault key available.")?,
-        };
-        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?
+    // A plaintext record needs a vault key too: existing plaintext records are
+    // upgraded to ciphertext, so create the key if the vault has none yet.
+    let key = match key {
+        Some(key) => key,
+        None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+            .ok_or("No vault key available.")?,
     };
+    let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
 
     let record = &mut codex.records[index];
     record.secret = secret;
-    record.is_unencrypted = *is_unencrypt;
+    record.is_unencrypted = false;
 
     file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
     file::write_codex_atomic(path, &codex)?;

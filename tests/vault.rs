@@ -145,11 +145,10 @@ fn passwd_rejects_unencrypted_records() -> Result<(), Box<dyn std::error::Error>
     let file = NamedTempFile::new()?;
     let path = file.path();
 
-    hermes(path)
-        .arg("add")
-        .args(["plain", "-c", CODE, "-u"])
-        .assert()
-        .success();
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
     let before = std::fs::read_to_string(path)?;
 
     hermes(path)

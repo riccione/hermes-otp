@@ -45,7 +45,6 @@ pub fn add(
     algorithm: &str,
     digits: u32,
     period: u32,
-    is_unencrypt: &bool,
     password: &Option<String>,
 ) -> Result<(), String> {
     let clean_code = otp::normalize_secret(code)?;
@@ -55,11 +54,7 @@ pub fn add(
 
     // Resolve the password before taking the lock so an interactive prompt
     // cannot block other processes.
-    let pass = if *is_unencrypt {
-        None
-    } else {
-        Some(vault::resolve_password(password)?)
-    };
+    let pass = Some(vault::resolve_password(password)?);
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
@@ -75,19 +70,14 @@ pub fn add(
         return Err(format!("Alias '{alias}' already exists."));
     }
 
-    // encrypt if necessary
-    let secret = if *is_unencrypt {
-        clean_code.clone()
-    } else {
-        let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-            .ok_or("No vault key available.")?;
-        crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?
-    };
+    let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        .ok_or("No vault key available.")?;
+    let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
 
     codex.records.push(Record::new(
         alias.to_string(),
         secret,
-        *is_unencrypt,
+        false,
         algorithm.to_string(),
         digits as u8,
         period,
@@ -109,20 +99,11 @@ pub fn add(
     Ok(())
 }
 
-pub fn add_from_otpauth(
-    path: &Path,
-    uri: &str,
-    is_unencrypt: &bool,
-    password: &Option<String>,
-) -> Result<(), String> {
+pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Result<(), String> {
     let parsed = otpauth::parse(uri)?;
     let alias = parsed.alias.clone();
 
-    let pass = if *is_unencrypt {
-        None
-    } else {
-        Some(vault::resolve_password(password)?)
-    };
+    let pass = Some(vault::resolve_password(password)?);
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
@@ -138,18 +119,14 @@ pub fn add_from_otpauth(
         return Err(format!("Alias '{alias}' already exists."));
     }
 
-    let secret = if *is_unencrypt {
-        parsed.secret.clone()
-    } else {
-        let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-            .ok_or("No vault key available.")?;
-        crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.to_string())?
-    };
+    let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        .ok_or("No vault key available.")?;
+    let secret = crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.to_string())?;
 
     codex.records.push(Record {
         alias: alias.clone(),
         secret,
-        is_unencrypted: *is_unencrypt,
+        is_unencrypted: false,
         algorithm: parsed.algorithm,
         digits: parsed.digits,
         period: parsed.period,
@@ -166,20 +143,11 @@ pub fn add_from_otpauth(
     Ok(())
 }
 
-pub fn add_batch(
-    path: &Path,
-    file_path: &str,
-    is_unencrypt: &bool,
-    password: &Option<String>,
-) -> Result<(), String> {
+pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), String> {
     let parsed_records = otpauth::parse_batch(file_path)?;
     let count = parsed_records.len();
 
-    let pass = if *is_unencrypt {
-        None
-    } else {
-        Some(vault::resolve_password(password)?)
-    };
+    let pass = Some(vault::resolve_password(password)?);
 
     file::ensure_dir_exists(path).map_err(|e| e.to_string())?;
     let _lock = file::lock_codex(path)?;
@@ -200,28 +168,17 @@ pub fn add_batch(
         }
     }
 
-    let key = if *is_unencrypt {
-        None
-    } else {
-        Some(
-            vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-                .ok_or("No vault key available.")?,
-        )
-    };
-
-    let is_unencrypted = key.is_none();
+    let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        .ok_or("No vault key available.")?;
 
     for parsed in parsed_records {
-        let secret = match &key {
-            None => parsed.secret,
-            Some(key) => crypto::encrypt_record(&parsed.secret, key, &parsed.alias)
-                .map_err(|e| e.to_string())?,
-        };
+        let secret = crypto::encrypt_record(&parsed.secret, &key, &parsed.alias)
+            .map_err(|e| e.to_string())?;
 
         codex.records.push(Record {
             alias: parsed.alias,
             secret,
-            is_unencrypted,
+            is_unencrypted: false,
             algorithm: parsed.algorithm,
             digits: parsed.digits,
             period: parsed.period,

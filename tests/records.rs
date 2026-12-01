@@ -94,46 +94,49 @@ fn update_wrong_password_leaves_record_intact() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn update_u_verifies_before_converting_to_plaintext() -> Result<(), Box<dyn std::error::Error>> {
+fn update_encrypts_plaintext_records() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
     let path = file.path();
 
     hermes(path)
         .arg("add")
-        .args(["github", "-c", CODE, "--password", PASSWORD])
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
-    // -u must not let anyone overwrite an encrypted record without the password
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
+
+    // a plaintext record still verifies the vault password before upgrading
     hermes(path)
         .arg("update")
-        .args(["github", "-c", CODE, "-u", "--password", "wrong-password"])
+        .args(["plain", "-c", CODE, "--password", "wrong-password"])
         .assert()
         .failure()
         .code(1)
         .stderr(predicate::str::contains("Incorrect password"));
 
-    // the record is still encrypted with the original password
-    hermes(path)
-        .arg("ls")
-        .args(["github", "-q", "--password", PASSWORD])
-        .assert()
-        .success()
-        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    // the failed update leaves the record untouched
+    let content = std::fs::read_to_string(path)?;
+    assert!(content.contains("\"is_unencrypted\":true"), "{content}");
 
-    // with the right password, -u converts the record to plaintext
+    // the right password upgrades it to ciphertext
     hermes(path)
         .arg("update")
-        .args(["github", "-c", CODE, "-u", "--password", PASSWORD])
+        .args(["plain", "-c", "GEZDGNBVGY3TQOJQ", "--password", PASSWORD])
         .assert()
         .success();
 
-    hermes(path)
-        .arg("ls")
-        .args(["github", "-q"])
-        .assert()
-        .success()
-        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    let json = export_json(path)?;
+    let records = json["records"].as_array().unwrap();
+    let record = records.iter().find(|r| r["alias"] == "plain").unwrap();
+    assert_eq!(record["is_unencrypted"], false);
+    assert!(
+        record["secret"].as_str().unwrap().starts_with("v3$"),
+        "{record}"
+    );
 
     Ok(())
 }
@@ -216,19 +219,19 @@ fn update_preserves_otp_parameters() -> Result<(), Box<dyn std::error::Error>> {
 
     hermes(path)
         .arg("add")
-        .args(["keep", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["keep", "-c", CODE, "--password", PASSWORD])
         .args(["--algorithm", "sha512", "--digits", "7", "--period", "45"])
         .assert()
         .success();
 
     hermes(path)
         .arg("update")
-        .args(["keep", "-c", "GEZDGNBVGY3TQOJQ", "-u"])
+        .args(["keep", "-c", "GEZDGNBVGY3TQOJQ", "--password", PASSWORD])
         .assert()
         .success();
 
     let json = export_json(path)?;
-    let record = &json.as_array().unwrap()[0];
+    let record = &json["records"].as_array().unwrap()[0];
     assert_eq!(record["algorithm"], "sha512");
     assert_eq!(record["digits"], 7);
     assert_eq!(record["period"], 45);

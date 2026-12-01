@@ -38,9 +38,6 @@ impl Algorithm {
 
 #[derive(clap::Args)]
 pub struct EncryptArgs {
-    /// WARNING: Store the secret in plain text. Use for debugging only.
-    #[clap(short = 'u', long, verbatim_doc_comment)]
-    pub unencrypt: bool,
     /// WARNING: Using this flag leaves password in shell history.
     #[clap(long, verbatim_doc_comment)]
     pub password: Option<String>,

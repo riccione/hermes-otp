@@ -92,7 +92,7 @@ fn ls_exact_match_is_case_sensitive() -> Result<(), Box<dyn std::error::Error>> 
 
     hermes(path)
         .arg("add")
-        .args(["Google", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["Google", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
@@ -301,7 +301,7 @@ fn ls_partial_failure_exits_with_partial_code() -> Result<(), Box<dyn std::error
     // one working plaintext record
     hermes(path)
         .arg("add")
-        .args(["good", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["good", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
@@ -362,7 +362,7 @@ fn ls_json_omits_error_field_on_success() -> Result<(), Box<dyn std::error::Erro
 
     hermes(path)
         .arg("add")
-        .args(["github", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["github", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
@@ -387,13 +387,13 @@ fn ls_json_single_alias_is_object() -> Result<(), Box<dyn std::error::Error>> {
 
     hermes(path)
         .arg("add")
-        .args(["git", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["git", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
     hermes(path)
         .arg("add")
-        .args(["aws", "-c", CODE, "--password", PASSWORD, "-u"])
+        .args(["aws", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
@@ -423,7 +423,7 @@ fn ls_json_partial_match_multiple_is_array() -> Result<(), Box<dyn std::error::E
     for alias in ["google", "goodreads", "github"] {
         hermes(path)
             .arg("add")
-            .args([alias, "-c", CODE, "--password", PASSWORD, "-u"])
+            .args([alias, "-c", CODE, "--password", PASSWORD])
             .assert()
             .success();
     }
@@ -667,20 +667,20 @@ fn ls_partial_match_is_case_insensitive_for_ascii_and_unicode()
 
     hermes(path)
         .arg("add")
-        .args(["GitHub", "-c", CODE, "-u"])
+        .args(["GitHub", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
     hermes(path)
         .arg("add")
-        .args(["Ünïcode", "-c", CODE, "-u"])
+        .args(["Ünïcode", "-c", CODE, "--password", PASSWORD])
         .assert()
         .success();
 
     for filter in ["github", "GITHUB", "git"] {
         hermes(path)
             .arg("ls")
-            .args([filter, "-q"])
+            .args([filter, "-q", "--password", PASSWORD])
             .assert()
             .success()
             .stdout(predicate::str::is_match("^[0-9]{6}")?);
@@ -689,7 +689,7 @@ fn ls_partial_match_is_case_insensitive_for_ascii_and_unicode()
     for filter in ["ünï", "ÜNÏ"] {
         hermes(path)
             .arg("ls")
-            .args([filter, "-q"])
+            .args([filter, "-q", "--password", PASSWORD])
             .assert()
             .success()
             .stdout(predicate::str::is_match("^[0-9]{6}")?);

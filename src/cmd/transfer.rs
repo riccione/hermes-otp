@@ -1,0 +1,181 @@
+//! Export and import of codex JSON.
+
+use crate::crypto;
+use crate::file;
+use crate::models::Record;
+use crate::vault::{self, KeyMode};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::Path;
+
+pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), String> {
+    let codex = file::read_codex(codex_path)?;
+
+    if codex.records.is_empty() {
+        return Err("No records to export.".to_string());
+    }
+
+    let count = codex.records.len();
+
+    // A headerless vault exports as a plain array (the old format); a v3 vault
+    // exports its wrapped key so it can be restored with the master password.
+    let value = if let Some(vault) = &codex.vault {
+        serde_json::json!({
+            "version": 3,
+            "vault": vault,
+            "records": codex.records,
+        })
+    } else {
+        serde_json::json!(codex.records)
+    };
+
+    file::ensure_dir_exists(output_path).map_err(|e| e.to_string())?;
+    file::write_atomic(output_path, |file| {
+        serde_json::to_writer_pretty(&mut *file, &value).map_err(std::io::Error::other)?;
+        file.write_all(b"\n")
+    })
+    .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
+    file::secure_file(output_path).map_err(|e| e.to_string())?;
+
+    println!("Exported {count} records to '{}'.", output_path.display());
+    Ok(())
+}
+
+pub fn import(
+    codex_path: &Path,
+    input_path: &Path,
+    password: &Option<String>,
+) -> Result<(), String> {
+    let content = std::fs::read_to_string(input_path)
+        .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?;
+
+    let value: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+
+    let (source_vault, imported): (Option<String>, Vec<Record>) = match value {
+        serde_json::Value::Array(_) => {
+            let records = serde_json::from_value(value)
+                .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+            (None, records)
+        }
+        serde_json::Value::Object(_) => {
+            #[derive(serde::Deserialize)]
+            struct Envelope {
+                version: u8,
+                vault: String,
+                records: Vec<Record>,
+            }
+
+            let envelope: Envelope = serde_json::from_value(value)
+                .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
+
+            if envelope.version != 3 {
+                return Err(format!("Unsupported vault version {}.", envelope.version));
+            }
+
+            (Some(envelope.vault), envelope.records)
+        }
+        _ => return Err("Invalid JSON: expected an array or a vault object.".to_string()),
+    };
+
+    if imported.is_empty() {
+        return Err("No records found in import file.".to_string());
+    }
+
+    // Resolve the import password before taking the lock so an interactive
+    // prompt cannot block other processes.
+    let import_pass = if source_vault.is_some() {
+        Some(vault::resolve_password(password)?)
+    } else {
+        None
+    };
+
+    file::ensure_dir_exists(codex_path).map_err(|e| e.to_string())?;
+    let _lock = file::lock_codex(codex_path)?;
+
+    let existed = codex_path.exists();
+    let mut codex = if existed {
+        file::read_codex(codex_path)?
+    } else {
+        file::Codex::default()
+    };
+
+    {
+        let existing: HashSet<&str> = codex.records.iter().map(|r| r.alias.as_str()).collect();
+        if let Some(record) = imported
+            .iter()
+            .find(|record| existing.contains(record.alias.as_str()))
+        {
+            return Err(format!(
+                "Alias '{}' already exists in codex. Aborting import.",
+                record.alias
+            ));
+        }
+    }
+
+    let mut last_seen: HashMap<&str, usize> = HashMap::with_capacity(imported.len());
+    for (index, record) in imported.iter().enumerate() {
+        last_seen.insert(record.alias.as_str(), index);
+    }
+
+    let duplicates: Vec<&str> = imported
+        .iter()
+        .enumerate()
+        .filter(|(index, record)| last_seen[record.alias.as_str()] != *index)
+        .map(|(_, record)| record.alias.as_str())
+        .collect();
+
+    if !duplicates.is_empty() {
+        return Err(format!(
+            "Duplicate aliases in import file: {}. Aborting.",
+            duplicates.join(", ")
+        ));
+    }
+
+    // A vault envelope carries records encrypted with its own key, so they
+    // have to be re-encrypted under the destination vault key.
+    let imported = if let Some(source_vault) = source_vault {
+        let pass = import_pass.ok_or("Missing password for the imported vault.")?;
+        let source_key = crypto::unwrap_vault_key(&source_vault, pass.as_str())
+            .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
+        let destination_key = vault::unlock(
+            codex_path,
+            &mut codex,
+            &Some(pass),
+            KeyMode::CreateIfMissing,
+            false,
+        )?
+        .ok_or("No vault key available.")?;
+
+        let mut converted = Vec::with_capacity(imported.len());
+        for mut record in imported {
+            if !record.is_unencrypted {
+                let plaintext = crypto::decrypt_record(&record.secret, &source_key, &record.alias)
+                    .map_err(|_| {
+                        format!("Could not decrypt imported record '{}'.", record.alias)
+                    })?;
+                record.secret = crypto::encrypt_record(&plaintext, &destination_key, &record.alias)
+                    .map_err(|e| e.to_string())?;
+            }
+            converted.push(record);
+        }
+        converted
+    } else {
+        imported
+    };
+
+    if existed {
+        file::create_routine_backup(codex_path)
+            .map_err(|e| format!("Warning: Backup failed: {e}"))?;
+    }
+
+    for record in imported {
+        codex.records.push(record);
+    }
+
+    file::write_codex_atomic(codex_path, &codex)?;
+
+    let count = codex.records.len();
+    println!("Successfully imported {count} records total.");
+    Ok(())
+}

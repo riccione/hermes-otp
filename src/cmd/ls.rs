@@ -24,11 +24,9 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn ls(
     path: &Path,
     alias_filter: &Option<String>,
-    is_unencrypt: bool,
     password: &Option<String>,
     format: &OutputFormat,
     quiet: bool,
@@ -114,31 +112,28 @@ pub fn ls(
 
         // The legacy v1 format was removed: fail before rendering instead of
         // silently producing an empty or partial table.
-        if !is_unencrypt {
-            let legacy: Vec<&str> = matched
-                .iter()
-                .map(|&index| &codex.records[index])
-                .filter(|record| {
-                    !record.is_unencrypted
-                        && !crypto::is_v2(&record.secret)
-                        && !crypto::is_v3(&record.secret)
-                })
-                .map(|record| record.alias.as_str())
-                .collect();
+        let legacy: Vec<&str> = matched
+            .iter()
+            .map(|&index| &codex.records[index])
+            .filter(|record| {
+                !record.is_unencrypted
+                    && !crypto::is_v2(&record.secret)
+                    && !crypto::is_v3(&record.secret)
+            })
+            .map(|record| record.alias.as_str())
+            .collect();
 
-            if !legacy.is_empty() {
-                return Err(AppError::from(format!(
-                    "legacy v1 record(s) are no longer supported: {}. \
-                     Run hermes-otp 0.8.x to migrate them first.",
-                    legacy.join(", ")
-                )));
-            }
+        if !legacy.is_empty() {
+            return Err(AppError::from(format!(
+                "legacy v1 record(s) are no longer supported: {}. \
+                 Run hermes-otp 0.8.x to migrate them first.",
+                legacy.join(", ")
+            )));
         }
 
-        let needs_password = !is_unencrypt
-            && matched
-                .iter()
-                .any(|&index| !codex.records[index].is_unencrypted);
+        let needs_password = matched
+            .iter()
+            .any(|&index| !codex.records[index].is_unencrypted);
 
         let pass = needs_password
             .then(|| vault::resolve_password(password))
@@ -163,7 +158,7 @@ pub fn ls(
     for &index in &matched {
         let record = &codex.records[index];
 
-        if is_unencrypt || record.is_unencrypted {
+        if record.is_unencrypted {
             plaintext.push(Some(record.secret.clone()));
             decrypt_errors.push(None);
             continue;

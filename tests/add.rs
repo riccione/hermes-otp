@@ -134,7 +134,7 @@ fn add_defaults_to_sha1_6_30() -> Result<(), Box<dyn std::error::Error>> {
 
     let output = hermes(path)
         .arg("ls")
-        .args(["defaults", "-u", "--format", "json"])
+        .args(["defaults", "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(entry["otp"].as_str().unwrap().len(), 6);
@@ -163,7 +163,7 @@ fn add_accepts_custom_otp_parameters() -> Result<(), Box<dyn std::error::Error>>
     // the code is generated with the custom parameters immediately
     let output = hermes(path)
         .arg("ls")
-        .args(["custom", "-u", "--format", "json"])
+        .args(["custom", "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
 
@@ -225,7 +225,7 @@ fn add_accepts_otpauth_uri_via_code() -> Result<(), Box<dyn std::error::Error>> 
 
     let output = hermes(path)
         .arg("ls")
-        .args(["URI:alice", "-u", "--format", "json"])
+        .args(["URI:alice", "--format", "json"])
         .output()?;
     let entry: serde_json::Value = serde_json::from_slice(&output.stdout)?;
 
@@ -335,7 +335,7 @@ fn plaintext_records_live_alongside_a_vault() -> Result<(), Box<dyn std::error::
 
     hermes(path)
         .arg("ls")
-        .args(["plain", "-q", "-u"])
+        .args(["plain", "-q"])
         .assert()
         .success();
 

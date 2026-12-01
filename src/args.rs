@@ -130,9 +130,6 @@ pub enum Commands {
         fuzzy: bool,
         #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
-        /// Do not decrypt: treat the stored value as the secret (debugging only).
-        #[clap(short = 'u', long, verbatim_doc_comment)]
-        unencrypt: bool,
         /// WARNING: Using this flag leaves the password in shell history.
         #[clap(long, verbatim_doc_comment)]
         password: Option<String>,

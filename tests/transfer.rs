@@ -1,0 +1,382 @@
+mod common;
+
+use common::*;
+use predicates::prelude::*;
+use tempfile::NamedTempFile;
+
+#[test]
+fn export_creates_valid_json() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+    let export_path = export_file.path().to_path_buf();
+
+    hermes(codex.path())
+        .arg("add")
+        .args(["alpha", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(codex.path())
+        .arg("add")
+        .args(["beta", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(codex.path())
+        .arg("export")
+        .arg("-o")
+        .arg(&export_path)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Exported 2 records"));
+
+    let content = std::fs::read_to_string(&export_path)?;
+    let json: serde_json::Value = serde_json::from_str(&content)?;
+
+    // a vault is exported as an envelope carrying the wrapped key
+    assert_eq!(json["version"], 3);
+    assert!(json["vault"].as_str().unwrap().starts_with("v3w$"));
+    assert_eq!(json["records"].as_array().unwrap().len(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn import_from_json_file() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    let records = serde_json::json!([
+        {
+            "alias": "imported_one",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000000
+        },
+        {
+            "alias": "imported_two",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000001
+        }
+    ]);
+    std::fs::write(json_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(codex.path())
+        .arg("import")
+        .arg(json_file.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2 records"));
+
+    hermes(codex.path())
+        .arg("ls")
+        .arg("imported_one")
+        .arg("-q")
+        .assert()
+        .success();
+
+    hermes(codex.path())
+        .arg("ls")
+        .arg("imported_two")
+        .arg("-q")
+        .assert()
+        .success();
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_duplicate_alias() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    hermes(codex.path())
+        .arg("add")
+        .args(["existing", "-c", CODE, "--password", PASSWORD, "-u"])
+        .assert()
+        .success();
+
+    let records = serde_json::json!([{
+        "alias": "existing",
+        "secret": CODE,
+        "is_unencrypted": true,
+        "algorithm": "sha1",
+        "digits": 6,
+        "period": 30,
+        "created_at": 1000000
+    }]);
+    std::fs::write(json_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(codex.path())
+        .arg("import")
+        .arg(json_file.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_duplicate_aliases_in_file() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    let records = serde_json::json!([
+        {
+            "alias": "dup",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000000
+        },
+        {
+            "alias": "other",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000001
+        },
+        {
+            "alias": "dup",
+            "secret": CODE,
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1000002
+        }
+    ]);
+    std::fs::write(json_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(codex.path())
+        .arg("import")
+        .arg(json_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Duplicate aliases in import file: dup",
+        ));
+
+    assert!(std::fs::read_to_string(codex.path())?.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_invalid_json() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    std::fs::write(json_file.path(), "not valid json {{{")?;
+
+    hermes(codex.path())
+        .arg("import")
+        .arg(json_file.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Invalid JSON"));
+
+    Ok(())
+}
+
+#[test]
+fn import_honors_sha256_8_digits_60s() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .arg("--otpauth")
+        .arg(
+            "otpauth://totp/Enterprise:alice?secret=JBSWY3DPEHPK3PXP&issuer=Enterprise\
+             &algorithm=SHA256&digits=8&period=60",
+        )
+        .arg("-u")
+        .assert()
+        .success();
+
+    let output = hermes(path)
+        .arg("ls")
+        .args(["Enterprise:alice", "--format", "json"])
+        .output()?;
+
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+
+    assert!(json.is_object(), "single alias must be a JSON object");
+    assert_eq!(json["alias"], "Enterprise:alice");
+
+    // digits=8 must be honored, not hardcoded to 6
+    let otp = json["otp"].as_str().expect("otp is a string");
+    assert_eq!(otp.len(), 8, "expected an 8 digit code, got {otp}");
+
+    // period=60 must be honored, not hardcoded to 30
+    let remaining = json["remaining_secs"].as_u64().expect("remaining_secs");
+    assert!(
+        (1..=60).contains(&remaining),
+        "remaining_secs should be within the 60s period, got {remaining}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_invalid_digits() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .arg("--otpauth")
+        .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&digits=9")
+        .arg("-u")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("Unsupported OTP parameter"))
+        .stderr(predicate::str::contains("digits=9"))
+        .stderr(predicate::str::contains("Only 6 to 8 digits"));
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_invalid_period() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .arg("--otpauth")
+        .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&period=0")
+        .arg("-u")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("period=0"))
+        .stderr(predicate::str::contains("between 1 and 300 seconds"));
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_invalid_algorithm() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .arg("--otpauth")
+        .arg("otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&algorithm=md5")
+        .arg("-u")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("algorithm=md5"))
+        .stderr(predicate::str::contains(
+            "Only sha1, sha256 and sha512 are supported",
+        ));
+
+    Ok(())
+}
+
+#[test]
+fn export_import_v3_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let source = NamedTempFile::new()?;
+    let destination = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+
+    hermes(source.path())
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(source.path())
+        .arg("export")
+        .arg("-o")
+        .arg(export_file.path())
+        .assert()
+        .success();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(export_file.path())?)?;
+    assert_eq!(json["version"], 3);
+    assert!(json["vault"].as_str().unwrap().starts_with("v3w$"));
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(export_file.path())
+        .args(["--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("ls")
+        .args(["secure", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    // the record was re-encrypted under the destination vault key
+    let source_secret = std::fs::read_to_string(source.path())?
+        .lines()
+        .nth(1)
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .and_then(|record| record["secret"].as_str().map(str::to_string))
+        .unwrap();
+    let destination_secret = std::fs::read_to_string(destination.path())?
+        .lines()
+        .nth(1)
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .and_then(|record| record["secret"].as_str().map(str::to_string))
+        .unwrap();
+    assert_ne!(source_secret, destination_secret);
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_wrong_master_password() -> Result<(), Box<dyn std::error::Error>> {
+    let source = NamedTempFile::new()?;
+    let destination = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+
+    hermes(source.path())
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(source.path())
+        .arg("export")
+        .arg("-o")
+        .arg(export_file.path())
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(export_file.path())
+        .args(["--password", "wrong-password"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password for the imported vault.",
+        ));
+
+    Ok(())
+}

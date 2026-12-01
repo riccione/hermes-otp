@@ -474,15 +474,29 @@ fn ls_json_single_alias_error_is_object() -> Result<(), Box<dyn std::error::Erro
 }
 
 #[test]
-fn ls_help_documents_skip_decrypt_semantics() -> Result<(), Box<dyn std::error::Error>> {
+fn ls_help_does_not_advertise_unencrypt() -> Result<(), Box<dyn std::error::Error>> {
     let output = cargo_bin_cmd!("hermes-otp")
         .arg("ls")
         .arg("--help")
         .output()?;
     let help = String::from_utf8_lossy(&output.stdout);
 
-    assert!(help.contains("Do not decrypt"), "{help}");
-    assert!(!help.contains("Store the secret in plain text"), "{help}");
+    assert!(!help.contains("--unencrypt"), "{help}");
+
+    Ok(())
+}
+
+#[test]
+fn ls_rejects_the_removed_unencrypt_flag() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+
+    hermes(file.path())
+        .arg("ls")
+        .arg("-u")
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("unexpected argument"));
 
     Ok(())
 }

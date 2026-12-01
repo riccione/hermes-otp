@@ -155,21 +155,11 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             alias,
             quiet,
             format,
-            unencrypt,
             password,
             exact,
             fuzzy,
         } => {
-            cmd::ls(
-                &codex_path,
-                &alias,
-                unencrypt,
-                &password,
-                &format,
-                quiet,
-                exact,
-                fuzzy,
-            )?;
+            cmd::ls(&codex_path, &alias, &password, &format, quiet, exact, fuzzy)?;
         }
 
         Commands::Config => {

@@ -1,3 +1,56 @@
+## [1.1.0] - 2026-12-02
+
+### Bug Fixes
+
+- *(ui)* Join key reader threads
+- *(cli)* Render command errors with a single prefix
+- *(cli)* Describe ls --unencrypt accurately
+- *(cli)* Simplify the config path check
+
+### Documentation
+
+- *(readme)* Document best-effort zeroization
+- Describe the render and UI layers
+- *(readme)* Clarify --unencrypt per command
+- *(readme)* Drop ls --unencrypt
+- *(readme)* Remove the add/update plaintext flag
+
+### Features
+
+- *(crypto)* Zeroize vault keys and derived key material
+- *(cmd)* Zeroize resolved passwords
+
+### Performance
+
+- *(cmd)* Detect import duplicates in linear time
+- *(render)* Compute each OTP once per render
+
+### Refactor
+
+- *(file)* Stream codex writes through the atomic writer
+- *(export)* Stream pretty JSON through the atomic writer
+- *(vault)* Extract unlock and password resolution
+- *(vault)* Share the password resolution helper
+- *(models)* Drop unused Record Display impl
+- *(file)* Remove the file_exists wrapper
+- *(errors)* Implement Display and Error for error types
+- Stringify errors via Display
+- *(args)* Take Algorithm by value
+- *(otpauth)* Replace the OtpAuth unit struct with free functions
+- *(args)* Make config a unit subcommand variant
+- *(cmd)* Move cmd into a module directory
+- *(cmd)* Split commands by area
+- *(cli)* [**breaking**] Drop obsolete ls --unencrypt
+- *(cli)* [**breaking**] Always encrypt add and update
+
+### Testing
+
+- Cover duplicate aliases in import files
+- *(cli)* Assert the exact error prefix
+- *(cli)* Pin the per-command --unencrypt help
+- *(cli)* Cover the config command
+- Extract shared CLI test helpers
+- Split the CLI suite by command area
 ## [1.0.3] - 2026-11-30
 
 ### Bug Fixes
@@ -11,6 +64,10 @@
 ### Documentation
 
 - *(readme)* Document the tall-table pager
+
+### Miscellaneous Tasks
+
+- Release hermes-otp version 1.0.3
 
 ### Performance
 

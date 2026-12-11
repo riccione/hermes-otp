@@ -2,7 +2,7 @@
 
 # Hermes-OTP
 
-**A TOTP manager for your terminal and your pipelines.**
+**A TOTP and HOTP manager for your terminal and your pipelines.**
 
 [![CI](https://github.com/riccione/hermes-otp/actions/workflows/ci.yml/badge.svg)](https://github.com/riccione/hermes-otp/actions)
 [![Release](https://img.shields.io/github/v/release/riccione/hermes-otp)](https://github.com/riccione/hermes-otp/releases)
@@ -10,7 +10,7 @@
 
 </div>
 
-Most TOTP managers are either graphical vaults or throwaway shell scripts.
+Most OTP managers are either graphical vaults or throwaway shell scripts.
 **Hermes-OTP** is a single, lightweight binary that is comfortable as a daily
 driver and well behaved in your CI/CD pipelines.
 
@@ -44,8 +44,9 @@ pipe.
 
 - **Script-first:** native JSON output, clean stdout/stderr separation, and
   standard exit codes.
-- **Full RFC 6238 support:** SHA-1, SHA-256 and SHA-512 records with custom
-  digits (6–8) and periods (1–300 s), added directly or imported.
+- **Full RFC 4226 and RFC 6238 support:** TOTP and counter-based HOTP records
+  with SHA-1, SHA-256 and SHA-512, custom digits (6–8), and TOTP periods
+  (1–300 s), added directly or imported.
 - **Encrypted at rest:** records share a random vault key (XChaCha20-Poly1305)
   wrapped with Argon2id; the codex is `0600` and its directory is `0700`.
 - **Single ~1 MB binary:** no runtime, no interpreter, no GPG dependency.
@@ -151,7 +152,17 @@ hermes-otp add enterprise -c JBSWY3DPEHPK3PXP --algorithm sha256 --digits 8 --pe
 
 # Import an otpauth:// URI (the URI carries its own parameters)
 hermes-otp add -c "otpauth://totp/ACME:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8"
+
+# HOTP record starting at counter 0 (or import an otpauth://hotp URI)
+hermes-otp add bank -c JBSWY3DPEHPK3PXP --hotp --counter 0
+
+# Generate the next HOTP code and advance its counter
+hermes-otp hotp bank
 ```
+
+`ls` lists HOTP records with their stored counter but never advances it.
+`hotp` consumes exactly one counter per invocation; use `update <ALIAS>
+--counter <N>` to resync one.
 
 ## Scripting & Automation
 
@@ -160,7 +171,12 @@ Hermes-OTP is designed not to break your scripts.
 **A bare code:**
 
 ```sh
+# TOTP: time-based code
 OTP=$(hermes-otp ls -q github)
+curl -H "X-OTP: $OTP" https://api.example.com
+
+# HOTP: consumes the next counter
+OTP=$(hermes-otp hotp bank -q)
 curl -H "X-OTP: $OTP" https://api.example.com
 ```
 
@@ -170,8 +186,11 @@ curl -H "X-OTP: $OTP" https://api.example.com
 # A single alias returns one JSON object
 hermes-otp ls -q -f json github | jq -r .otp
 
-# Listing everything returns an array
-hermes-otp ls -q -f json | jq -r '.[].otp'
+# Listing everything returns an array; HOTP rows have a null otp and a counter
+hermes-otp ls -q -f json | jq -r '.[] | select(.type == "totp") | .otp'
+
+# HOTP generation returns the consumed counter and the next one
+hermes-otp hotp bank -f json | jq '{otp, counter, next_counter}'
 ```
 
 **Passwords in CI** — never hardcode them; use the environment variable:
@@ -253,6 +272,12 @@ attention. Set matching passwords with v0.9.x first:
 hermes-otp passwd github --password "$OLD" --new-password "$NEW"
 ```
 
+**v3 (1.0.x–1.1.x):** HOTP support writes the codex header as version `4` the
+first time an HOTP record is added. Only the header changes; record ciphertexts
+are not rewritten, and the routine `codex.bak` holds the pre-upgrade file.
+Older binaries refuse a v4 file instead of silently generating TOTP codes for
+HOTP records. TOTP-only vaults stay on v3.
+
 Passwords are used **exactly as provided**: leading and trailing whitespace is
 significant.
 
@@ -260,6 +285,10 @@ significant.
 
 - **One master password per vault:** per-record passwords were removed, so a
   compromised master password exposes every encrypted record in the vault.
+- **HOTP counters move:** every `hotp` invocation consumes one counter. `ls`
+  never advances them, but generating a code you do not use still burns it.
+  Multiple devices sharing one vault can drift; resync with
+  `update <ALIAS> --counter <N>`.
 
 <details>
 <summary>Command reference</summary>
@@ -268,27 +297,31 @@ significant.
 
 | Command | Description |
 |---|---|
-| `add <ALIAS> -c <CODE>` | Add a record (Base32 secret or `otpauth://` URI). |
-| `add --otpauth <URI>` | Add from an `otpauth://` URI. |
+| `add <ALIAS> -c <CODE>` | Add a record (Base32 secret or `otpauth://` URI); `--hotp` for HOTP. |
+| `add --otpauth <URI>` | Add from an `otpauth://` TOTP or HOTP URI. |
 | `add --import <FILE>` | Batch import URIs, one per line. |
 | `update <ALIAS> -c <CODE>` | Replace a record's secret after verifying its password. |
+| `update <ALIAS> --counter <N>` | Reset an HOTP record's counter. |
+| `hotp <ALIAS>` | Generate the next HOTP code and advance its counter. |
 | `passwd` | Change the vault master password. |
 | `remove <ALIAS>` | Remove a record. |
 | `rename <OLD> <NEW>` | Rename an alias (`--password` for encrypted records). |
-| `ls [ALIAS]` | List codes; a partial match filters, `--exact` is case-sensitive. |
+| `ls [ALIAS]` | List codes; a partial match filters, `--exact` is case-sensitive. HOTP rows show their counter. |
 | `config` | Show the codex path. |
 | `completions <SHELL>` | Print a completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`). |
-| `export -o <FILE>` | Export records (v3 vaults include the wrapped key). |
+| `export -o <FILE>` | Export records (v3/v4 vaults include the wrapped key). |
 | `import <FILE>` | Import records; `--password` for vault envelopes. |
 
 ### Flags
 
 | Flag | Description |
 |---|---|
-| `-c, --code` | Base32 secret, or an `otpauth://` URI. |
+| `-c, --code` | Base32 secret, or an `otpauth://` URI (optional for `update --counter`). |
 | `-a, --algorithm` | `sha1` (default), `sha256`, `sha512`. |
 | `-d, --digits` | 6–8 digits (default `6`). |
-| `-t, --period` | 1–300 seconds (default `30`). |
+| `-t, --period` | TOTP time step, 1–300 seconds (default `30`). |
+| `--hotp` | Create an HOTP (counter-based) record. |
+| `--counter` | Initial or reset HOTP counter. |
 | `-p, --path` | Custom path to the codex file. |
 | `--password` | Password on the command line (leaks into shell history). |
 | `--new-password` | New master password for `passwd` (leaks into shell history). |
@@ -297,7 +330,7 @@ significant.
 | `-z, --fuzzy` | Fuzzy search across aliases. |
 | `-f, --format` | `table` (default) or `json`. |
 
-New and updated records are always encrypted. Existing plaintext records remain
+New and updated secrets are always encrypted. Existing plaintext records remain
 readable and exportable, and `import` still accepts them.
 
 ### Environment variables
@@ -313,14 +346,13 @@ readable and exportable, and `import` still accepts them.
 ### Copy a code to the clipboard
 
 ```sh
-# Wayland
+# TOTP (Wayland, X11, macOS)
 hermes-otp ls -q github | wl-copy
-
-# X11
 hermes-otp ls -q github | xclip -selection clipboard
-
-# macOS
 hermes-otp ls -q github | pbcopy
+
+# HOTP: this consumes the next counter
+hermes-otp hotp bank -q | wl-copy
 ```
 
 ### Import and export
@@ -328,6 +360,9 @@ hermes-otp ls -q github | pbcopy
 ```sh
 # Single URI
 hermes-otp add --otpauth "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+
+# HOTP URI (counter is mandatory)
+hermes-otp add --otpauth "otpauth://hotp/Bank:alice?secret=JBSWY3DPEHPK3PXP&counter=0"
 
 # Batch: one URI per line, blank lines ignored, all-or-nothing
 hermes-otp add --import uris.txt
@@ -337,27 +372,32 @@ hermes-otp export -o backup.json
 hermes-otp import backup.json --password "$MASTER"
 ```
 
-A plaintext-only vault exports as an array of records. A v3 vault exports an
-envelope that carries the wrapped key, so it stays encrypted:
+A plaintext-only vault exports as an array of records. An encrypted vault
+exports an envelope that carries the wrapped key, so it stays encrypted. The
+envelope is version `3` for TOTP-only vaults and version `4` once an HOTP
+record is present:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "vault": "v3w$…",
   "records": [
     {
-      "alias": "GitHub:alice",
+      "alias": "Bank:alice",
       "secret": "v3$…",
       "is_unencrypted": false,
       "algorithm": "sha1",
       "digits": 6,
       "period": 30,
+      "type": "hotp",
+      "counter": 7,
       "created_at": 1724110000
     }
   ]
 }
 ```
 
+`type` defaults to `totp` and `counter` to `0` when reading older exports.
 Importing an envelope unwraps both the source and destination vaults with the
 same master password, then re-encrypts every imported record under the
 destination key. Array imports keep their records as-is.

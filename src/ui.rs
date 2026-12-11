@@ -77,6 +77,24 @@ impl<'a, 'b> Table<'a, 'b> {
             return self.render_pager(&output);
         }
 
+        // HOTP codes are consumed by the `hotp` command, so the live view must
+        // not redraw them once per second. Print a static snapshot and wait.
+        if self.rows.iter().all(Row::is_hotp) {
+            let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
+            print_table(self.rows, &otps, self.is_single_alias, false);
+            eprintln!("Press any key to exit");
+
+            let (reader, rx) = spawn_key_reader({
+                let term = output.clone();
+                move || term.read_key()
+            });
+            let _ = rx.recv();
+            drop(rx);
+            let _ = reader.join();
+
+            return failed_aliases(self.rows, &otps);
+        }
+
         let (reader, rx) = spawn_key_reader({
             let term = output.clone();
             move || term.read_key()

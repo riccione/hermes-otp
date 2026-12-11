@@ -131,9 +131,12 @@ pub fn ls(
             )));
         }
 
-        let needs_password = matched
-            .iter()
-            .any(|&index| !codex.records[index].is_unencrypted);
+        // HOTP rows are listed without a code, so their secrets are never
+        // needed here (and `ls` must not advance their counters).
+        let needs_password = matched.iter().any(|&index| {
+            let record = &codex.records[index];
+            !record.is_unencrypted && !record.otp_type.is_hotp()
+        });
 
         let pass = needs_password
             .then(|| vault::resolve_password(password))
@@ -157,6 +160,12 @@ pub fn ls(
 
     for &index in &matched {
         let record = &codex.records[index];
+
+        if record.otp_type.is_hotp() {
+            plaintext.push(None);
+            decrypt_errors.push(None);
+            continue;
+        }
 
         if record.is_unencrypted {
             plaintext.push(Some(record.secret.clone()));

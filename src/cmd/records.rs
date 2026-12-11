@@ -9,10 +9,11 @@ use std::path::Path;
 pub fn update_code(
     path: &Path,
     alias: &str,
-    new_code: &str,
+    new_code: &Option<String>,
+    counter: Option<u64>,
     password: &Option<String>,
 ) -> Result<(), String> {
-    let clean_code = otp::normalize_secret(new_code)?;
+    let clean_code = new_code.as_deref().map(otp::normalize_secret).transpose()?;
 
     // Resolve the password before taking the lock so an interactive prompt
     // cannot block other processes.
@@ -47,18 +48,29 @@ pub fn update_code(
         key = Some(unlocked);
     }
 
-    // A plaintext record needs a vault key too: existing plaintext records are
-    // upgraded to ciphertext, so create the key if the vault has none yet.
-    let key = match key {
-        Some(key) => key,
-        None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-            .ok_or("No vault key available.")?,
-    };
-    let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
+    if let Some(counter) = counter {
+        if !codex.records[index].otp_type.is_hotp() {
+            return Err(format!(
+                "Record '{alias}' is a TOTP record; only HOTP records have a counter."
+            ));
+        }
+        codex.records[index].counter = counter;
+    }
 
-    let record = &mut codex.records[index];
-    record.secret = secret;
-    record.is_unencrypted = false;
+    if let Some(clean_code) = clean_code {
+        // A plaintext record needs a vault key too: existing plaintext records
+        // are upgraded to ciphertext, so create the key if the vault has none.
+        let key = match key {
+            Some(key) => key,
+            None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+                .ok_or("No vault key available.")?,
+        };
+        let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
+
+        let record = &mut codex.records[index];
+        record.secret = secret;
+        record.is_unencrypted = false;
+    }
 
     file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
     file::write_codex_atomic(path, &codex)?;

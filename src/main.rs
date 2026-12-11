@@ -60,12 +60,18 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             algorithm,
             digits,
             period,
+            hotp,
+            counter,
             otpauth: otpauth_uri,
             import: import_file,
             encryption,
         } => {
             // Defaults are applied below so we can tell when the user set them.
-            let custom_params = algorithm.is_some() || digits.is_some() || period.is_some();
+            let custom_params = algorithm.is_some()
+                || digits.is_some()
+                || period.is_some()
+                || hotp
+                || counter.is_some();
 
             if let Some(uri) = otpauth_uri {
                 cmd::add_from_otpauth(&codex_path, &uri, &encryption.password)?;
@@ -74,7 +80,8 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             } else if let Some(uri) = code.as_deref().filter(|c| c.starts_with("otpauth://")) {
                 // A URI passed via -c already carries its own parameters.
                 if custom_params {
-                    return Err("cannot combine --algorithm/--digits/--period \
+                    return Err("cannot combine record flags \
+                                (--algorithm/--digits/--period/--hotp/--counter) \
                                 with an otpauth:// URI. Nothing was changed."
                         .into());
                 }
@@ -90,6 +97,12 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                 let alias = alias.ok_or("alias is required")?;
                 let code = code.ok_or("code is required")?;
 
+                let otp_type = if hotp {
+                    crate::models::OtpType::Hotp
+                } else {
+                    crate::models::OtpType::Totp
+                };
+
                 cmd::add(
                     &codex_path,
                     &alias,
@@ -97,6 +110,8 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                     algorithm.unwrap_or_default().as_str(),
                     digits.unwrap_or(6),
                     period.unwrap_or(30),
+                    otp_type,
+                    counter.unwrap_or(0),
                     &encryption.password,
                 )?;
             }
@@ -109,9 +124,10 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
         Commands::Update {
             alias,
             code,
+            counter,
             encryption,
         } => {
-            cmd::update_code(&codex_path, &alias, &code, &encryption.password)?;
+            cmd::update_code(&codex_path, &alias, &code, counter, &encryption.password)?;
         }
 
         Commands::Passwd {
@@ -138,6 +154,15 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             fuzzy,
         } => {
             cmd::ls(&codex_path, &alias, &password, &format, quiet, exact, fuzzy)?;
+        }
+
+        Commands::Hotp {
+            alias,
+            quiet,
+            format,
+            password,
+        } => {
+            cmd::hotp(&codex_path, &alias, &password, &format, quiet)?;
         }
 
         Commands::Config => {

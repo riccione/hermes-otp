@@ -1,3 +1,4 @@
+use crate::models::OtpType;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -12,15 +13,23 @@ pub struct ParsedUri {
     pub algorithm: String,
     pub digits: u8,
     pub period: u32,
+    pub otp_type: OtpType,
+    pub counter: u64,
     pub created_at: u64,
 }
 
 pub fn parse(uri: &str) -> Result<ParsedUri, String> {
     let parsed_url = Url::parse(uri).map_err(|e| format!("Invalid URL: {e}"))?;
 
-    if parsed_url.scheme() != "otpauth" || parsed_url.host_str() != Some("totp") {
-        return Err("Only 'otpauth://totp/...' URIs are supported".to_string());
-    }
+    let otp_type = match parsed_url.host_str() {
+        Some("totp") if parsed_url.scheme() == "otpauth" => OtpType::Totp,
+        Some("hotp") if parsed_url.scheme() == "otpauth" => OtpType::Hotp,
+        _ => {
+            return Err(
+                "Only 'otpauth://totp/...' and 'otpauth://hotp/...' URIs are supported".to_string(),
+            );
+        }
+    };
 
     let raw_label = parsed_url.path().trim_start_matches('/');
     let decoded_label = urlencoding::decode(raw_label)
@@ -57,17 +66,35 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
         })?,
     };
 
-    let period = match query_params.get("period") {
-        None => 30,
-        Some(raw) => raw.parse::<u32>().map_err(|_| {
-            format!(
-                "Unsupported OTP parameter (period={raw}). \
-                     Period must be between 1 and 300 seconds."
-            )
-        })?,
+    let (period, counter) = match otp_type {
+        OtpType::Totp => {
+            let period = match query_params.get("period") {
+                None => 30,
+                Some(raw) => raw.parse::<u32>().map_err(|_| {
+                    format!(
+                        "Unsupported OTP parameter (period={raw}). \
+                         Period must be between 1 and 300 seconds."
+                    )
+                })?,
+            };
+            (period, 0)
+        }
+        OtpType::Hotp => {
+            // HOTP has no time step; a period in the URI is ignored.
+            let raw = query_params
+                .get("counter")
+                .ok_or("Missing mandatory 'counter' parameter in HOTP URI")?;
+            let counter = raw
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid HOTP counter '{raw}'."))?;
+            (30, counter)
+        }
     };
 
-    crate::otp::validate_params(&algorithm, digits as u32, period)?;
+    match otp_type {
+        OtpType::Totp => crate::otp::validate_params(&algorithm, digits as u32, period)?,
+        OtpType::Hotp => crate::otp::validate_algorithm_digits(&algorithm, digits as u32)?,
+    }
 
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -80,6 +107,8 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
         algorithm,
         digits,
         period,
+        otp_type,
+        counter,
         created_at,
     })
 }
@@ -151,12 +180,38 @@ mod tests {
     }
 
     #[test]
-    fn test_unsupported_hotp_fails() {
-        let uri = "otpauth://hotp/Bank:user?secret=JBSWY3DPEHPK3PXP&counter=12";
-        let res = parse(uri);
-        assert!(res.is_err());
-        let err = res.unwrap_err();
-        assert!(err.to_lowercase().contains("totp") || err.to_lowercase().contains("otpauth"));
+    fn test_parse_hotp_with_counter() {
+        let uri =
+            "otpauth://hotp/Bank:user?secret=JBSWY3DPEHPK3PXP&issuer=Bank&counter=12&digits=8";
+        let parsed = parse(uri).unwrap();
+
+        assert_eq!(parsed.alias, "Bank:user");
+        assert_eq!(parsed.otp_type, OtpType::Hotp);
+        assert_eq!(parsed.counter, 12);
+        assert_eq!(parsed.digits, 8);
+    }
+
+    #[test]
+    fn test_hotp_requires_a_counter() {
+        let uri = "otpauth://hotp/Bank:user?secret=JBSWY3DPEHPK3PXP";
+        let err = parse(uri).unwrap_err();
+        assert!(err.contains("counter"), "{err}");
+    }
+
+    #[test]
+    fn test_hotp_rejects_an_invalid_counter() {
+        let uri = "otpauth://hotp/Bank:user?secret=JBSWY3DPEHPK3PXP&counter=-1";
+        let err = parse(uri).unwrap_err();
+        assert!(err.contains("counter"), "{err}");
+    }
+
+    #[test]
+    fn test_unsupported_scheme_fails() {
+        let uri = "otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&foo=bar";
+        assert!(parse(uri).is_ok());
+
+        let err = parse("https://totp/App:user?secret=JBSWY3DPEHPK3PXP").unwrap_err();
+        assert!(err.contains("otpauth"), "{err}");
     }
 
     #[test]
@@ -212,12 +267,27 @@ mod tests {
         let file_contents = "\
             otpauth://totp/Service:A?secret=JBSWY3DPEHPK3PXP\n\
             \n\
-            otpauth://hotp/BrokenCounter?secret=JBSWY3DPEHPK3PXP&counter=1\n\
+            otpauth://totp/Broken?issuer=Broken\n\
             otpauth://totp/Service:B?secret=JBSWY3DPEHPK3PXP\n\
         ";
         tmp_file.write_all(file_contents.as_bytes()).unwrap();
         let batch_res = parse_batch(tmp_file.path());
         assert!(batch_res.is_err());
+    }
+
+    #[test]
+    fn test_parse_batch_accepts_hotp_uris() {
+        let mut tmp_file = NamedTempFile::new().unwrap();
+        let file_contents = "\
+            otpauth://totp/Service:A?secret=JBSWY3DPEHPK3PXP\n\
+            otpauth://hotp/Service:B?secret=JBSWY3DPEHPK3PXP&counter=4\n\
+        ";
+        tmp_file.write_all(file_contents.as_bytes()).unwrap();
+
+        let parsed = parse_batch(tmp_file.path()).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1].otp_type, OtpType::Hotp);
+        assert_eq!(parsed[1].counter, 4);
     }
 
     #[test]

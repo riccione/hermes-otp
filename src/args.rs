@@ -70,8 +70,14 @@ pub enum Commands {
         #[arg(short = 'd', long, conflicts_with_all = ["otpauth", "import"])]
         digits: Option<u32>,
         /// Time step in seconds [default: 30]
-        #[arg(short = 't', long, conflicts_with_all = ["otpauth", "import"])]
+        #[arg(short = 't', long, conflicts_with_all = ["otpauth", "import", "hotp"])]
         period: Option<u32>,
+        /// Create an HOTP (counter-based) record instead of a TOTP record
+        #[clap(long, conflicts_with_all = ["otpauth", "import"])]
+        hotp: bool,
+        /// Initial HOTP counter [default: 0]; requires --hotp
+        #[clap(long, requires = "hotp", conflicts_with_all = ["otpauth", "import"])]
+        counter: Option<u64>,
         /// Import from otpauth:// URI
         #[clap(long, conflicts_with_all = ["code", "alias"])]
         otpauth: Option<String>,
@@ -83,11 +89,15 @@ pub enum Commands {
     },
     /// Remove code from hermes-otp
     Remove { alias: String },
-    /// Update code by alias
+    /// Update a record's secret and/or HOTP counter by alias
     Update {
         alias: String,
-        #[clap(short = 'c', long)]
-        code: String,
+        /// New secret code. Omit when only resetting --counter.
+        #[clap(short = 'c', long, required_unless_present = "counter")]
+        code: Option<String>,
+        /// Reset the HOTP counter to this value before the next code
+        #[clap(long)]
+        counter: Option<u64>,
         #[clap(flatten)]
         encryption: EncryptArgs,
     },
@@ -125,6 +135,19 @@ pub enum Commands {
         /// Fuzzy search across aliases (sorted by match score)
         #[clap(short = 'z', long, conflicts_with = "exact")]
         fuzzy: bool,
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+        /// WARNING: Using this flag leaves the password in shell history.
+        #[clap(long, verbatim_doc_comment)]
+        password: Option<String>,
+    },
+    /// Generate the next HOTP code and advance its counter
+    Hotp {
+        /// Alias of the HOTP record (exact, case-sensitive)
+        alias: String,
+        /// Print only the code
+        #[arg(short, long)]
+        quiet: bool,
         #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
         /// WARNING: Using this flag leaves the password in shell history.

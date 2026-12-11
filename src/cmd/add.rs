@@ -2,7 +2,7 @@
 
 use crate::crypto;
 use crate::file;
-use crate::models::Record;
+use crate::models::{OtpType, Record};
 use crate::otp;
 use crate::otpauth;
 use crate::vault::{self, KeyMode};
@@ -45,12 +45,18 @@ pub fn add(
     algorithm: &str,
     digits: u32,
     period: u32,
+    otp_type: OtpType,
+    counter: u64,
     password: &Option<String>,
 ) -> Result<(), String> {
     let clean_code = otp::normalize_secret(code)?;
 
     // reject parameters the generator could not honor
-    otp::validate_params(algorithm, digits, period)?;
+    if otp_type.is_hotp() {
+        otp::validate_algorithm_digits(algorithm, digits)?;
+    } else {
+        otp::validate_params(algorithm, digits, period)?;
+    }
 
     // Resolve the password before taking the lock so an interactive prompt
     // cannot block other processes.
@@ -74,14 +80,17 @@ pub fn add(
         .ok_or("No vault key available.")?;
     let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
 
-    codex.records.push(Record::new(
-        alias.to_string(),
-        secret,
-        false,
-        algorithm.to_string(),
-        digits as u8,
-        period,
-    ));
+    codex.records.push(
+        Record::new(
+            alias.to_string(),
+            secret,
+            false,
+            algorithm.to_string(),
+            digits as u8,
+            period,
+        )
+        .with_otp(otp_type, counter),
+    );
 
     if existed {
         file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
@@ -91,9 +100,15 @@ pub fn add(
 
     println!("Record saved.");
 
-    match otp::generate_otp(&clean_code, algorithm, digits, period as u64) {
-        Ok(code) => println!("{code}"),
-        Err(_) => println!("Error: failed to generate OTP"),
+    if otp_type.is_hotp() {
+        // HOTP generation advances the counter, so only the dedicated command
+        // prints a code.
+        println!("Run `hermes-otp hotp {alias}` to generate a code.");
+    } else {
+        match otp::generate_otp(&clean_code, algorithm, digits, period as u64) {
+            Ok(code) => println!("{code}"),
+            Err(_) => println!("Error: failed to generate OTP"),
+        }
     }
 
     Ok(())
@@ -130,6 +145,8 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
         algorithm: parsed.algorithm,
         digits: parsed.digits,
         period: parsed.period,
+        otp_type: parsed.otp_type,
+        counter: parsed.counter,
         created_at: parsed.created_at,
     });
 
@@ -182,6 +199,8 @@ pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Res
             algorithm: parsed.algorithm,
             digits: parsed.digits,
             period: parsed.period,
+            otp_type: parsed.otp_type,
+            counter: parsed.counter,
             created_at: parsed.created_at,
         });
     }

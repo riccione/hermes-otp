@@ -11,6 +11,8 @@ This document outlines the planned development and architectural changes for Her
   counters.
 - [x] **v4 codex header:** Bump the header only when HOTP records are present,
   so older binaries fail loudly instead of treating HOTP as TOTP.
+- [x] **Closed-pipe safety:** Treat `BrokenPipe` on stdout as success so
+  `ls -q | head -n 1`, `add`, and `import` never panic or abort.
 - [ ] **Clipboard support:** Add a copy flag to `ls`/`hotp` and a TUI binding
   (requires `arboard` or platform tools).
 

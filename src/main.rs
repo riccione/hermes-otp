@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::path::PathBuf;
 
 mod args;
@@ -9,13 +8,14 @@ mod file;
 mod models;
 mod otp;
 mod otpauth;
+mod output;
 mod render;
 mod ui;
 mod vault;
 
 use args::{Cli, Commands};
 use clap::{CommandFactory, Parser};
-use error::EXIT_PARTIAL;
+use error::{EXIT_PARTIAL, EXIT_SUCCESS};
 
 fn main() {
     let cli = Cli::parse();
@@ -31,10 +31,13 @@ fn main() {
 }
 
 fn fail(error: error::AppError) -> ! {
-    if error.exit_code == EXIT_PARTIAL {
-        eprintln!("Warning: {error}");
-    } else {
-        eprintln!("Error: {error}");
+    if error.exit_code != EXIT_SUCCESS {
+        let label = if error.exit_code == EXIT_PARTIAL {
+            "Warning"
+        } else {
+            "Error"
+        };
+        output::status_line(format_args!("{label}: {error}"));
     }
     std::process::exit(error.exit_code);
 }
@@ -172,7 +175,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                 );
             }
 
-            println!("{}", codex_path.display());
+            output::stdout_line(format_args!("{}", codex_path.display()))?;
         }
 
         Commands::Completions { shell } => {
@@ -181,9 +184,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             let mut script = Vec::new();
             clap_complete::aot::generate(shell, &mut command, bin_name, &mut script);
 
-            std::io::stdout()
-                .write_all(&script)
-                .map_err(|e| format!("could not write completions: {e}"))?;
+            output::stdout_bytes(&script)?;
         }
 
         Commands::Export { output } => {

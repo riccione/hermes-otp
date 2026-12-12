@@ -2,6 +2,7 @@
 
 use crate::crypto;
 use crate::file;
+use crate::output;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -128,11 +129,11 @@ pub(crate) fn unlock(
 
     if !quiet {
         match backup {
-            Some(backup) => eprintln!(
+            Some(backup) => output::status_line(format_args!(
                 "Migrated records to the vault format; backup at {}",
                 backup.display()
-            ),
-            None => eprintln!("Migrated records to the vault format."),
+            )),
+            None => output::status_line(format_args!("Migrated records to the vault format.")),
         }
     }
 

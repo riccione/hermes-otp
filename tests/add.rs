@@ -470,3 +470,53 @@ fn add_otpauth_normalizes_a_lowercase_secret() -> Result<(), Box<dyn std::error:
 
     Ok(())
 }
+
+#[test]
+fn add_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let mut command = hermes_process(path);
+    command.args(["add", "closed-pipe", "-c", CODE, "--password", PASSWORD]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    hermes(path)
+        .arg("ls")
+        .args(["closed-pipe", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    Ok(())
+}
+
+#[test]
+fn batch_add_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    let batch = NamedTempFile::new()?;
+    std::fs::write(
+        batch.path(),
+        format!("otpauth://totp/Closed:batch?secret={CODE}\n"),
+    )?;
+
+    let mut command = hermes_process(path);
+    command
+        .arg("add")
+        .arg("--import")
+        .arg(batch.path())
+        .args(["--password", PASSWORD]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    hermes(path)
+        .arg("ls")
+        .args(["Closed:batch", "-q", "--password", PASSWORD])
+        .assert()
+        .success();
+
+    Ok(())
+}

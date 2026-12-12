@@ -416,3 +416,29 @@ fn remove_missing_alias_keeps_the_backup() -> Result<(), Box<dyn std::error::Err
 
     Ok(())
 }
+
+#[test]
+fn remove_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .args(["closed-remove", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let mut command = hermes_process(path);
+    command.args(["remove", "closed-remove"]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    hermes(path)
+        .arg("ls")
+        .args(["closed-remove", "-q", "--password", PASSWORD])
+        .assert()
+        .failure();
+
+    Ok(())
+}

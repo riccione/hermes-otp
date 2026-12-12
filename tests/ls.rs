@@ -660,6 +660,34 @@ fn ls_json_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn ls_quiet_table_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    write_plaintext_records(file.path(), 1000)?;
+
+    let mut command = hermes_process(file.path());
+    command.args(["ls", "-q"]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    Ok(())
+}
+
+#[test]
+fn ls_table_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    write_plaintext_records(file.path(), 1000)?;
+
+    let mut command = hermes_process(file.path());
+    command.arg("ls");
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    Ok(())
+}
+
+#[test]
 fn ls_partial_match_is_case_insensitive_for_ascii_and_unicode()
 -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;

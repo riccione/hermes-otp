@@ -1,5 +1,7 @@
 //! Interactive terminal rendering: live redraw and the full-screen pager.
 
+use crate::error::AppError;
+use crate::output;
 use crate::render::{Row, failed_aliases, print_table};
 use console::{Key, Term};
 use std::io;
@@ -56,7 +58,7 @@ impl<'a, 'b> Table<'a, 'b> {
         }
     }
 
-    pub fn render(&self) -> Vec<&'b str> {
+    pub fn render(&self) -> Result<Vec<&'b str>, AppError> {
         let output = Term::stdout();
         let err = Term::stderr();
 
@@ -68,9 +70,15 @@ impl<'a, 'b> Table<'a, 'b> {
 
         if !output.is_term() {
             let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
-            print_table(self.rows, &otps, self.is_single_alias, false);
-            eprintln!("Press any key to exit");
-            return failed_aliases(self.rows, &otps);
+            let failed = failed_aliases(self.rows, &otps);
+            if let Err(error) = print_table(self.rows, &otps, self.is_single_alias, false) {
+                if error.is_broken_pipe() {
+                    return Ok(failed);
+                }
+                return Err(error);
+            }
+            output::status_line(format_args!("Press any key to exit"));
+            return Ok(failed);
         }
 
         if !single && !table_fits(height, content_lines) {
@@ -81,8 +89,14 @@ impl<'a, 'b> Table<'a, 'b> {
         // not redraw them once per second. Print a static snapshot and wait.
         if self.rows.iter().all(Row::is_hotp) {
             let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
-            print_table(self.rows, &otps, self.is_single_alias, false);
-            eprintln!("Press any key to exit");
+            let failed = failed_aliases(self.rows, &otps);
+            if let Err(error) = print_table(self.rows, &otps, self.is_single_alias, false) {
+                if error.is_broken_pipe() {
+                    return Ok(failed);
+                }
+                return Err(error);
+            }
+            output::status_line(format_args!("Press any key to exit"));
 
             let (reader, rx) = spawn_key_reader({
                 let term = output.clone();
@@ -92,7 +106,7 @@ impl<'a, 'b> Table<'a, 'b> {
             drop(rx);
             let _ = reader.join();
 
-            return failed_aliases(self.rows, &otps);
+            return Ok(failed);
         }
 
         let (reader, rx) = spawn_key_reader({
@@ -101,10 +115,15 @@ impl<'a, 'b> Table<'a, 'b> {
         });
 
         let mut otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
-        print_table(self.rows, &otps, self.is_single_alias, false);
-        eprintln!("Press any key to exit");
-        let _ = err.move_cursor_up(1);
         let mut failed = failed_aliases(self.rows, &otps);
+        if let Err(error) = print_table(self.rows, &otps, self.is_single_alias, false) {
+            if error.is_broken_pipe() {
+                return Ok(failed);
+            }
+            return Err(error);
+        }
+        output::status_line(format_args!("Press any key to exit"));
+        let _ = err.move_cursor_up(1);
 
         loop {
             // Redraw once per second. Records may use different periods, so
@@ -123,6 +142,7 @@ impl<'a, 'b> Table<'a, 'b> {
             }
 
             otps = self.rows.iter().map(Row::otp).collect();
+            failed = failed_aliases(self.rows, &otps);
 
             if single {
                 let _ = output.move_cursor_up(1);
@@ -130,8 +150,12 @@ impl<'a, 'b> Table<'a, 'b> {
             } else {
                 let _ = output.move_cursor_up(self.rows.len() + 2);
             }
-            print_table(self.rows, &otps, self.is_single_alias, false);
-            failed = failed_aliases(self.rows, &otps);
+
+            match print_table(self.rows, &otps, self.is_single_alias, false) {
+                Ok(()) => {}
+                Err(error) if error.is_broken_pipe() => break,
+                Err(error) => return Err(error),
+            }
         }
 
         // The reader delivered its one key (or disconnected), so it has
@@ -139,12 +163,12 @@ impl<'a, 'b> Table<'a, 'b> {
         drop(rx);
         let _ = reader.join();
 
-        failed
+        Ok(failed)
     }
 
     /// Full-screen pager for tables taller than the terminal. Keeps refreshing
     /// the visible window every second while the user scrolls.
-    fn render_pager(&self, output: &Term) -> Vec<&'b str> {
+    fn render_pager(&self, output: &Term) -> Result<Vec<&'b str>, AppError> {
         let (mut reader, mut rx) = spawn_key_reader({
             let term = output.clone();
             move || term.read_key()
@@ -160,19 +184,29 @@ impl<'a, 'b> Table<'a, 'b> {
             let end = (offset + page).min(len);
 
             let otps: Vec<Result<String, &str>> = self.rows.iter().map(Row::otp).collect();
+            let failed = failed_aliases(self.rows, &otps);
 
             let _ = output.clear_screen();
             let _ = output.move_cursor_to(0, 0);
-            print_table(&self.rows[offset..end], &otps[offset..end], false, false);
+            if let Err(error) =
+                print_table(&self.rows[offset..end], &otps[offset..end], false, false)
+            {
+                if error.is_broken_pipe() {
+                    break failed;
+                }
+                return Err(error);
+            }
             let _ = output.clear_line();
-            println!(
+            match output::stdout_line(format_args!(
                 "{}-{} of {}  Up/Down scroll  PgUp/PgDn  q quit",
                 offset + 1,
                 end,
                 len
-            );
-
-            let failed = failed_aliases(self.rows, &otps);
+            )) {
+                Ok(()) => {}
+                Err(error) if error.is_broken_pipe() => break failed,
+                Err(error) => return Err(error),
+            }
 
             // Bind the event first so the borrow of `rx` ends before the arms
             // drop or replace it.
@@ -231,7 +265,7 @@ impl<'a, 'b> Table<'a, 'b> {
         };
 
         let _ = output.show_cursor();
-        failed
+        Ok(failed)
     }
 }
 

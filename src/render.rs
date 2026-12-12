@@ -1,8 +1,11 @@
 //! Non-interactive rendering: rows, tables, and JSON.
 
+use crate::error::AppError;
 use crate::models::Record;
 use crate::otp;
-use std::io::Write;
+use crate::output;
+use std::fmt;
+use std::fmt::Write as _;
 
 /// Marker returned by [`Row::otp`] for HOTP rows, which are advanced by the
 /// dedicated `hotp` command instead of being rendered here.
@@ -77,39 +80,58 @@ fn progress_bar(rem: u64, period: u64, width: usize) -> String {
     format!("[{0}{1}]", "#".repeat(filled), ".".repeat(empty))
 }
 
+/// Appends a formatted line to a `String`. Writing to a `String` cannot fail.
+fn push_line(out: &mut String, args: fmt::Arguments<'_>) {
+    writeln!(out, "{args}").expect("writing to a String cannot fail");
+}
+
 pub(crate) fn print_table(
     rows: &[Row],
     otps: &[Result<String, &str>],
     is_single_alias: bool,
     quiet: bool,
-) {
+) -> Result<(), AppError> {
     debug_assert_eq!(rows.len(), otps.len());
+
+    let mut out = String::new();
 
     if is_single_alias && rows.len() == 1 {
         let row = &rows[0];
         if row.is_hotp() {
-            println!("HOTP #{}", row.counter());
-            return;
+            push_line(&mut out, format_args!("HOTP #{}", row.counter()));
+        } else {
+            let otp = cell(&otps[0]);
+            if !quiet {
+                let period = row.record.period as u64;
+                let rem = otp::get_remaining_seconds(period);
+                let bar = progress_bar(rem, period, 20);
+                output::status_line(format_args!(
+                    "{0} {1: <3} remaining",
+                    bar,
+                    rem.to_string() + "s"
+                ));
+            }
+            push_line(&mut out, format_args!("{otp}"));
         }
-
-        let otp = cell(&otps[0]);
-        if !quiet {
-            let period = row.record.period as u64;
-            let rem = otp::get_remaining_seconds(period);
-            let bar = progress_bar(rem, period, 20);
-            eprintln!("{0} {1: <3} remaining", bar, rem.to_string() + "s");
-        }
-        println!("{}", otp);
     } else {
-        println!("{0: <15} | {1: <10} | {2: <4}", "Alias", "OTP", "Rem");
-        println!("{:-<15}-|-{:-<10}-|-{:-<4}", "", "", "");
+        push_line(
+            &mut out,
+            format_args!("{0: <15} | {1: <10} | {2: <4}", "Alias", "OTP", "Rem"),
+        );
+        push_line(
+            &mut out,
+            format_args!("{:-<15}-|-{:-<10}-|-{:-<4}", "", "", ""),
+        );
         for (row, otp) in rows.iter().zip(otps) {
             if row.is_hotp() {
-                println!(
-                    "{0: <15} | {1: <10} | {2: <4}",
-                    row.record.alias,
-                    "HOTP",
-                    format!("#{}", row.counter())
+                push_line(
+                    &mut out,
+                    format_args!(
+                        "{0: <15} | {1: <10} | {2: <4}",
+                        row.record.alias,
+                        "HOTP",
+                        format!("#{}", row.counter())
+                    ),
                 );
                 continue;
             }
@@ -122,15 +144,20 @@ pub(crate) fn print_table(
             } else {
                 progress_bar(rem, period, 20)
             };
-            println!(
-                "{0: <15} | {1: <10} | {2: <4} {3}",
-                row.record.alias,
-                otp,
-                rem.to_string() + "s",
-                bar
+            push_line(
+                &mut out,
+                format_args!(
+                    "{0: <15} | {1: <10} | {2: <4} {3}",
+                    row.record.alias,
+                    otp,
+                    rem.to_string() + "s",
+                    bar
+                ),
             );
         }
     }
+
+    output::stdout_bytes(out.as_bytes())
 }
 
 fn row_to_json(row: &Row, otp: &Result<String, &str>) -> serde_json::Value {
@@ -177,7 +204,7 @@ pub(crate) fn print_json(
     rows: &[Row],
     otps: &[Result<String, &str>],
     single: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     debug_assert_eq!(rows.len(), otps.len());
 
     let entries: Vec<serde_json::Value> = rows
@@ -192,17 +219,11 @@ pub(crate) fn print_json(
         serde_json::Value::Array(entries)
     };
 
-    let json =
-        serde_json::to_string_pretty(&output).map_err(|e| format!("serialization error: {e}"))?;
+    let mut json = serde_json::to_string_pretty(&output)
+        .map_err(|e| AppError::from(format!("serialization error: {e}")))?;
+    json.push('\n');
 
-    let mut stdout = std::io::stdout();
-    if let Err(e) = writeln!(stdout, "{json}")
-        && e.kind() != std::io::ErrorKind::BrokenPipe
-    {
-        return Err(e.to_string());
-    }
-
-    Ok(())
+    output::stdout_bytes(json.as_bytes())
 }
 
 /// Aliases whose OTP computation failed, in record order.

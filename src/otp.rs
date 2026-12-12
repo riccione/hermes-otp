@@ -71,9 +71,8 @@ pub fn normalize_secret(code: &str) -> Result<String, String> {
     Ok(clean)
 }
 
-/// Validates the parameters accepted by [`generate_otp`], returning a message
-/// suitable for the user when they are out of range.
-pub fn validate_params(algorithm: &str, digits: u32, period: u32) -> Result<(), String> {
+/// Validates the algorithm and digit count shared by TOTP and HOTP.
+pub fn validate_algorithm_digits(algorithm: &str, digits: u32) -> Result<(), String> {
     if !(algorithm.eq_ignore_ascii_case("sha1")
         || algorithm.eq_ignore_ascii_case("sha256")
         || algorithm.eq_ignore_ascii_case("sha512"))
@@ -91,6 +90,11 @@ pub fn validate_params(algorithm: &str, digits: u32, period: u32) -> Result<(), 
         ));
     }
 
+    Ok(())
+}
+
+/// Validates the time step used by TOTP.
+pub fn validate_period(period: u32) -> Result<(), String> {
     if !(1..=MAX_PERIOD).contains(&period) {
         return Err(format!(
             "Unsupported OTP parameter (period={period}). \
@@ -99,6 +103,13 @@ pub fn validate_params(algorithm: &str, digits: u32, period: u32) -> Result<(), 
     }
 
     Ok(())
+}
+
+/// Validates the parameters accepted by [`generate_otp`], returning a message
+/// suitable for the user when they are out of range.
+pub fn validate_params(algorithm: &str, digits: u32, period: u32) -> Result<(), String> {
+    validate_algorithm_digits(algorithm, digits)?;
+    validate_period(period)
 }
 
 /// Generates a code for `secret` using the given parameters, at the current
@@ -126,21 +137,44 @@ fn generate_otp_at(
         return Err(OtpError::InvalidPeriod);
     }
 
+    // TOTP is HOTP evaluated at floor(time / period).
+    generate_hotp_at(secret, algorithm, digits, time / period)
+}
+
+/// Generates an HOTP code for the given counter (RFC 4226).
+pub fn generate_hotp(
+    secret: &str,
+    algorithm: &str,
+    digits: u32,
+    counter: u64,
+) -> Result<String, OtpError> {
+    generate_hotp_at(secret, algorithm, digits, counter)
+}
+
+/// Shared HMAC-based code generation. TOTP passes `time / period`; HOTP passes
+/// the stored counter directly.
+fn generate_hotp_at(
+    secret: &str,
+    algorithm: &str,
+    digits: u32,
+    counter: u64,
+) -> Result<String, OtpError> {
     if !(MIN_DIGITS..=MAX_DIGITS).contains(&digits) {
         return Err(OtpError::InvalidDigits);
     }
 
-    // decode Base32
     let decoded = BASE32_NOPAD
         .decode(secret.as_bytes())
         .map_err(|_| OtpError::InvalidBase32)?;
 
+    // A period of one makes `totp_custom` hash the counter verbatim, which is
+    // exactly the RFC 4226 moving factor.
     if algorithm.eq_ignore_ascii_case("sha1") {
-        Ok(totp_custom::<Sha1>(period, digits, &decoded, time))
+        Ok(totp_custom::<Sha1>(1, digits, &decoded, counter))
     } else if algorithm.eq_ignore_ascii_case("sha256") {
-        Ok(totp_custom::<Sha256>(period, digits, &decoded, time))
+        Ok(totp_custom::<Sha256>(1, digits, &decoded, counter))
     } else if algorithm.eq_ignore_ascii_case("sha512") {
-        Ok(totp_custom::<Sha512>(period, digits, &decoded, time))
+        Ok(totp_custom::<Sha512>(1, digits, &decoded, counter))
     } else {
         Err(OtpError::UnsupportedAlgorithm)
     }
@@ -174,6 +208,21 @@ mod tests {
         for (time, expected) in cases {
             let otp = generate_otp_at(&secret, "sha1", 8, 30, time).unwrap();
             assert_eq!(otp, expected, "sha1 at {time}");
+        }
+    }
+
+    #[test]
+    fn rfc4226_vectors_sha1() {
+        // RFC 4226 Appendix D: secret "12345678901234567890", counters 0..=9.
+        let secret = BASE32_NOPAD.encode(b"12345678901234567890");
+        let expected = [
+            "755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583",
+            "399871", "520489",
+        ];
+
+        for (counter, expected) in expected.iter().enumerate() {
+            let otp = generate_hotp(&secret, "sha1", 6, counter as u64).unwrap();
+            assert_eq!(&otp, expected, "counter={counter}");
         }
     }
 

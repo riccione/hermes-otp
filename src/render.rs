@@ -4,6 +4,10 @@ use crate::models::Record;
 use crate::otp;
 use std::io::Write;
 
+/// Marker returned by [`Row::otp`] for HOTP rows, which are advanced by the
+/// dedicated `hotp` command instead of being rendered here.
+const HOTP_NO_CODE: &str = "HOTP";
+
 // Shown in place of the code when a record cannot be decrypted or the secret
 // is not valid base32.
 const OTP_ERROR_TEXT: &str = "Error Invalid secret or decryption failed";
@@ -29,8 +33,21 @@ impl<'a> Row<'a> {
         self.record.alias.as_str()
     }
 
+    pub(crate) fn is_hotp(&self) -> bool {
+        self.record.otp_type.is_hotp()
+    }
+
+    /// The counter stored on the record. `ls` never advances it.
+    pub(crate) fn counter(&self) -> u64 {
+        self.record.counter
+    }
+
     /// Generates the current code for this row.
     pub(crate) fn otp(&self) -> Result<String, &str> {
+        if self.is_hotp() {
+            return Err(HOTP_NO_CODE);
+        }
+
         match (self.secret, self.error) {
             (Some(secret), _) => otp::generate_otp(
                 secret,
@@ -70,6 +87,11 @@ pub(crate) fn print_table(
 
     if is_single_alias && rows.len() == 1 {
         let row = &rows[0];
+        if row.is_hotp() {
+            println!("HOTP #{}", row.counter());
+            return;
+        }
+
         let otp = cell(&otps[0]);
         if !quiet {
             let period = row.record.period as u64;
@@ -82,6 +104,16 @@ pub(crate) fn print_table(
         println!("{0: <15} | {1: <10} | {2: <4}", "Alias", "OTP", "Rem");
         println!("{:-<15}-|-{:-<10}-|-{:-<4}", "", "", "");
         for (row, otp) in rows.iter().zip(otps) {
+            if row.is_hotp() {
+                println!(
+                    "{0: <15} | {1: <10} | {2: <4}",
+                    row.record.alias,
+                    "HOTP",
+                    format!("#{}", row.counter())
+                );
+                continue;
+            }
+
             let otp = cell(otp);
             let period = row.record.period as u64;
             let rem = otp::get_remaining_seconds(period);
@@ -102,6 +134,19 @@ pub(crate) fn print_table(
 }
 
 fn row_to_json(row: &Row, otp: &Result<String, &str>) -> serde_json::Value {
+    let is_encrypted = !row.record.is_unencrypted;
+
+    if row.is_hotp() {
+        return serde_json::json!({
+            "alias": row.record.alias,
+            "otp": serde_json::Value::Null,
+            "type": "hotp",
+            "counter": row.counter(),
+            "is_encrypted": is_encrypted,
+            "created_at": row.record.created_at
+        });
+    }
+
     let rem = otp::get_remaining_seconds(row.record.period as u64);
 
     let (otp, error) = match otp {
@@ -112,8 +157,9 @@ fn row_to_json(row: &Row, otp: &Result<String, &str>) -> serde_json::Value {
     let mut entry = serde_json::json!({
         "alias": row.record.alias,
         "otp": otp,
+        "type": row.record.otp_type.as_str(),
         "remaining_secs": rem,
-        "is_encrypted": !row.record.is_unencrypted,
+        "is_encrypted": is_encrypted,
         "created_at": row.record.created_at
     });
 
@@ -163,7 +209,7 @@ pub(crate) fn print_json(
 pub(crate) fn failed_aliases<'a>(rows: &[Row<'a>], otps: &[Result<String, &str>]) -> Vec<&'a str> {
     rows.iter()
         .zip(otps)
-        .filter(|(_, otp)| otp.is_err())
+        .filter(|(row, otp)| !row.is_hotp() && otp.is_err())
         .map(|(row, _)| row.alias())
         .collect()
 }

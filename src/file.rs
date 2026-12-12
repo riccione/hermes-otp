@@ -24,11 +24,33 @@ struct VaultHeaderOut<'a> {
 }
 
 /// The codex contents: an optional vault header plus the records.
-#[derive(Default)]
 pub struct Codex {
+    /// On-disk format version. v4 signals the presence of HOTP records.
+    pub version: u8,
     /// Wrapped vault key, present once the file uses the vault format.
     pub vault: Option<String>,
     pub records: Vec<Record>,
+}
+
+impl Default for Codex {
+    fn default() -> Self {
+        Self {
+            version: 3,
+            vault: None,
+            records: Vec::new(),
+        }
+    }
+}
+
+impl Codex {
+    /// Bumps the format to v4 when the records require it. Never downgrades.
+    pub fn required_version(&self) -> u8 {
+        if self.records.iter().any(|record| record.otp_type.is_hotp()) {
+            self.version.max(4)
+        } else {
+            self.version.max(3)
+        }
+    }
 }
 
 /// Directory this app owns for its own data, e.g. `~/.config/hermes-otp`.
@@ -181,12 +203,13 @@ pub fn read_codex(path: &Path) -> Result<Codex, String> {
     let first_line = content[..first_line_end].trim();
 
     if let Ok(header) = serde_json::from_str::<VaultHeader>(first_line) {
-        if header.version != 3 {
+        if !(3..=4).contains(&header.version) {
             return Err(format!(
                 "Unsupported vault version {}; upgrade hermes-otp.",
                 header.version
             ));
         }
+        codex.version = header.version;
         codex.vault = Some(header.vault);
         rest = &content[first_line_end..];
     }
@@ -210,10 +233,12 @@ pub fn write_codex_atomic(path: &Path, codex: &Codex) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 
+    let version = codex.required_version();
+
     write_atomic(path, |file| {
         if let Some(vault) = &codex.vault {
             let header = VaultHeaderOut {
-                version: 3,
+                version,
                 vault: vault.as_str(),
             };
             serde_json::to_writer(&mut *file, &header).map_err(io::Error::other)?;

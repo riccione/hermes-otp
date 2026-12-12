@@ -21,7 +21,7 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), String> {
     // exports its wrapped key so it can be restored with the master password.
     let value = if let Some(vault) = &codex.vault {
         serde_json::json!({
-            "version": 3,
+            "version": codex.required_version(),
             "vault": vault,
             "records": codex.records,
         })
@@ -69,7 +69,7 @@ pub fn import(
             let envelope: Envelope = serde_json::from_value(value)
                 .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
 
-            if envelope.version != 3 {
+            if !(3..=4).contains(&envelope.version) {
                 return Err(format!("Unsupported vault version {}.", envelope.version));
             }
 

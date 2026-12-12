@@ -1,8 +1,10 @@
 //! Mutating existing records: update, rename, and remove.
 
 use crate::crypto;
+use crate::error::AppError;
 use crate::file;
 use crate::otp;
+use crate::output;
 use crate::vault::{self, KeyMode};
 use std::path::Path;
 
@@ -12,7 +14,7 @@ pub fn update_code(
     new_code: &Option<String>,
     counter: Option<u64>,
     password: &Option<String>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let clean_code = new_code.as_deref().map(otp::normalize_secret).transpose()?;
 
     // Resolve the password before taking the lock so an interactive prompt
@@ -52,7 +54,8 @@ pub fn update_code(
         if !codex.records[index].otp_type.is_hotp() {
             return Err(format!(
                 "Record '{alias}' is a TOTP record; only HOTP records have a counter."
-            ));
+            )
+            .into());
         }
         codex.records[index].counter = counter;
     }
@@ -75,11 +78,11 @@ pub fn update_code(
     file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Record for '{alias}' successfully updated.");
+    output::stdout_line(format_args!("Record for '{alias}' successfully updated."))?;
     Ok(())
 }
 
-pub fn remove(path: &Path, alias: &str) -> Result<(), String> {
+pub fn remove(path: &Path, alias: &str) -> Result<(), AppError> {
     let _lock = file::lock_codex(path)?;
 
     let mut codex = file::read_codex(path)?;
@@ -88,13 +91,13 @@ pub fn remove(path: &Path, alias: &str) -> Result<(), String> {
     codex.records.retain(|r| r.alias != alias);
 
     if codex.records.len() == original_len {
-        return Err(format!("No record for '{alias}' found"));
+        return Err(format!("No record for '{alias}' found").into());
     }
 
     file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Record for {alias} removed.");
+    output::stdout_line(format_args!("Record for {alias} removed."))?;
     Ok(())
 }
 
@@ -103,14 +106,14 @@ pub fn rename(
     old_alias: &str,
     new_alias: &str,
     password: &Option<String>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let _lock = file::lock_codex(path)?;
 
     // read the file
     let mut codex = file::read_codex(path)?;
 
     if codex.records.iter().any(|record| record.alias == new_alias) {
-        return Err(format!("Alias '{new_alias}' already exists."));
+        return Err(format!("Alias '{new_alias}' already exists.").into());
     }
 
     let index = codex
@@ -142,6 +145,9 @@ pub fn rename(
 
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Successfully renamed '{}' to '{}'", old_alias, new_alias);
+    output::stdout_line(format_args!(
+        "Successfully renamed '{}' to '{}'",
+        old_alias, new_alias
+    ))?;
     Ok(())
 }

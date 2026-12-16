@@ -169,10 +169,20 @@ pub(crate) fn resolve_new_password(
 fn prompt_new_password() -> Result<Password, String> {
     let first = rpassword::prompt_password("Enter new password: ")
         .map(Zeroizing::new)
-        .map_err(|e| format!("TTY error: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Could not read new password from the terminal ({e}); \
+                 use --new-password-file or run in a terminal."
+            )
+        })?;
     let confirmation = rpassword::prompt_password("Confirm new password: ")
         .map(Zeroizing::new)
-        .map_err(|e| format!("TTY error: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Could not confirm new password from the terminal ({e}); \
+                 use --new-password-file or run in a terminal."
+            )
+        })?;
 
     if first.as_str() != confirmation.as_str() {
         return Err("Passwords do not match.".to_string());

@@ -520,3 +520,64 @@ fn batch_add_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>>
 
     Ok(())
 }
+
+#[test]
+fn add_import_rejects_duplicate_aliases_in_batch() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    let batch = NamedTempFile::new()?;
+
+    std::fs::write(
+        batch.path(),
+        "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example\n\
+         otpauth://totp/Example:bob?secret=GEZDGNBVGY3TQOJQ&issuer=Example\n\
+         otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example\n",
+    )?;
+    let before = std::fs::read(path)?;
+
+    hermes(path)
+        .arg("add")
+        .arg("--import")
+        .arg(batch.path())
+        .args(["--password", PASSWORD])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Duplicate aliases in batch file: Example:alice. Aborting batch.",
+        ));
+
+    assert_eq!(std::fs::read(path)?, before);
+
+    Ok(())
+}
+
+#[test]
+fn add_import_rejects_batch_aliases_that_normalize_to_same_name()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    let batch = NamedTempFile::new()?;
+
+    std::fs::write(
+        batch.path(),
+        "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP\n\
+         otpauth://totp/Example%3Aalice?secret=JBSWY3DPEHPK3PXP&issuer=Example\n",
+    )?;
+
+    hermes(path)
+        .arg("add")
+        .arg("--import")
+        .arg(batch.path())
+        .args(["--password", PASSWORD])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Duplicate aliases in batch file: Example:alice. Aborting batch.",
+        ));
+
+    assert!(std::fs::read(path)?.is_empty());
+
+    Ok(())
+}

@@ -367,7 +367,7 @@ hermes-otp add --otpauth "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&i
 # HOTP URI (counter is mandatory)
 hermes-otp add --otpauth "otpauth://hotp/Bank:alice?secret=JBSWY3DPEHPK3PXP&counter=0"
 
-# Batch: one URI per line, blank lines ignored, all-or-nothing
+# Batch: one URI per line, blank lines ignored, duplicate aliases rejected
 hermes-otp add --import uris.txt
 
 # JSON backup and restore

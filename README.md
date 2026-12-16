@@ -196,7 +196,24 @@ hermes-otp ls -q -f json | jq -r '.[] | select(.type == "totp") | .otp'
 hermes-otp hotp bank -f json | jq '{otp, counter, next_counter}'
 ```
 
-**Passwords in CI** — never hardcode them; use the environment variable:
+**Passwords and secrets in CI** — never pass them on the command line. Prefer
+a `0600` password file, stdin, or the environment variable:
+
+```sh
+# Password file (keep the file mode 0600)
+hermes-otp ls -q github --password-file /run/secrets/hermes-otp
+
+# Pipe the password to stdin
+printf '%s' "$VAULT_PASSWORD" | hermes-otp ls -q github --password-stdin
+
+# Add a record without putting the secret in argv
+printf '%s' "$OTP_SECRET" | hermes-otp add github --code-stdin \
+  --password-file /run/secrets/hermes-otp
+```
+
+For password file and stdin inputs, a single trailing `\n` or `\r\n` is
+removed; all other whitespace is preserved and significant. The same applies
+to `--code-stdin`. The environment variable remains supported:
 
 ```yaml
 - run: echo "OTP=$(hermes-otp ls -q github)" >> "$GITHUB_OUTPUT"
@@ -236,11 +253,15 @@ We believe in being honest about cryptography.
   `0700`.
 - **Update protection:** changing a record verifies the password *before*
   anything is written, so a typo cannot re-key or corrupt the file.
-- **Passwords are never stored:** resolution order is `--password` →
-  `HERMES_OTP_PASSWORD` → interactive prompt.
+- **Passwords are never stored:** resolution order is `--password`,
+  `--password-file`, or `--password-stdin` → `HERMES_OTP_PASSWORD` → hidden
+  interactive prompt. Explicit prompt input is not echoed.
+- **Safe secret intake:** password and `--code-stdin` reads are bounded and
+  rejected on invalid UTF-8 or oversized input; `--code-stdin` keeps OTP
+  secrets and `otpauth://` URIs out of argv and shell history.
 - **Memory wiping:** vault keys and Argon2-derived key material are zeroized
   when dropped (including the XChaCha20 cipher state), and resolved password
-  copies are wiped after each command.
+  and stdin-secret buffers are wiped after each command.
 
 ### Concurrency
 
@@ -320,6 +341,7 @@ significant.
 | Flag | Description |
 |---|---|
 | `-c, --code` | Base32 secret, or an `otpauth://` URI (optional for `update --counter`). |
+| `--code-stdin` | Read the secret or `otpauth://` URI from stdin (`add`, `update`). |
 | `-a, --algorithm` | `sha1` (default), `sha256`, `sha512`. |
 | `-d, --digits` | 6–8 digits (default `6`). |
 | `-t, --period` | TOTP time step, 1–300 seconds (default `30`). |
@@ -327,7 +349,10 @@ significant.
 | `--counter` | Initial or reset HOTP counter. |
 | `-p, --path` | Custom path to the codex file. |
 | `--password` | Password on the command line (leaks into shell history). |
+| `--password-file <FILE>` | Read the password from a file. |
+| `--password-stdin` | Read the password from stdin. |
 | `--new-password` | New master password for `passwd` (leaks into shell history). |
+| `--new-password-file <FILE>` | Read the new master password for `passwd` from a file. |
 | `-q, --quiet` | Plain output for scripts: no countdown bar or prompt. |
 | `-e, --exact` | Exact, case-sensitive alias match for `ls`. |
 | `-z, --fuzzy` | Fuzzy search across aliases. |
@@ -344,7 +369,8 @@ readable and exportable, and `import` still accepts them.
 | `HERMES_OTP_PATH` | Path to the codex file. |
 
 `--path` overrides `HERMES_OTP_PATH`; both override the default
-`~/.config/hermes-otp/codex`.
+`~/.config/hermes-otp/codex`. Explicit password flags override
+`HERMES_OTP_PASSWORD`, and the password sources are mutually exclusive.
 
 ### Copy a code to the clipboard
 

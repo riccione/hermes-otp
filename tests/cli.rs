@@ -118,6 +118,33 @@ mod unix_permissions {
     }
 
     #[test]
+    fn routine_backup_does_not_follow_planted_symlink() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let nested = dir.path().join("nested");
+        let codex = nested.join("codex");
+        let backup = nested.join("codex.bak");
+        let victim = dir.path().join("victim");
+
+        add_record(&codex, "github");
+
+        std::fs::write(&victim, "sentinel")?;
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644))?;
+        std::os::unix::fs::symlink(&victim, &backup)?;
+
+        add_record(&codex, "aws");
+
+        assert_eq!(std::fs::read_to_string(&victim)?, "sentinel");
+        assert_eq!(mode(&victim), 0o644, "victim permissions must be untouched");
+        assert!(
+            !std::fs::symlink_metadata(&backup)?.file_type().is_symlink(),
+            "backup path must be replaced with a regular file"
+        );
+        assert_eq!(mode(&backup), 0o600, "backup must be 0600");
+
+        Ok(())
+    }
+
+    #[test]
     fn backup_is_owner_only() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let nested = dir.path().join("nested");

@@ -438,3 +438,146 @@ fn import_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+#[test]
+fn import_rejects_foreign_ciphertext_in_array() -> Result<(), Box<dyn std::error::Error>> {
+    let source = NamedTempFile::new()?;
+    let destination = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+    let array_file = NamedTempFile::new()?;
+
+    hermes(source.path())
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(source.path())
+        .arg("export")
+        .arg("-o")
+        .arg(export_file.path())
+        .assert()
+        .success();
+
+    let envelope: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(export_file.path())?)?;
+    let records = envelope["records"].clone();
+    std::fs::write(array_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(array_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Encrypted records cannot be imported from a JSON array: secure. \
+             Export the source vault as a vault envelope instead.",
+        ));
+
+    assert!(std::fs::read_to_string(destination.path())?.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_mixed_encrypted_array_atomically() -> Result<(), Box<dyn std::error::Error>> {
+    let source = NamedTempFile::new()?;
+    let destination = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+    let array_file = NamedTempFile::new()?;
+
+    hermes(source.path())
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(source.path())
+        .arg("export")
+        .arg("-o")
+        .arg(export_file.path())
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("add")
+        .args(["existing", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let before = std::fs::read(destination.path())?;
+
+    let envelope: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(export_file.path())?)?;
+    let records = serde_json::json!([plaintext_record("plain", CODE, 1), envelope["records"][0],]);
+    std::fs::write(array_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(array_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Encrypted records cannot be imported from a JSON array: secure",
+        ));
+
+    assert_eq!(std::fs::read(destination.path())?, before);
+
+    Ok(())
+}
+
+#[test]
+fn import_rejects_legacy_and_disguised_ciphertext_in_array()
+-> Result<(), Box<dyn std::error::Error>> {
+    let destination = NamedTempFile::new()?;
+    let array_file = NamedTempFile::new()?;
+
+    let records = serde_json::json!([
+        {
+            "alias": "legacy",
+            "secret": "3q2+7w==",
+            "is_unencrypted": false,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1
+        },
+        {
+            "alias": "v2",
+            "secret": "v2$abc",
+            "is_unencrypted": false,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 2
+        },
+        {
+            "alias": "disguised",
+            "secret": "v3$abc",
+            "is_unencrypted": true,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 3
+        },
+        plaintext_record("plain", CODE, 4),
+    ]);
+    std::fs::write(array_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(array_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Encrypted records cannot be imported from a JSON array: \
+             legacy, v2, disguised.",
+        ));
+
+    assert!(std::fs::read_to_string(destination.path())?.is_empty());
+
+    Ok(())
+}

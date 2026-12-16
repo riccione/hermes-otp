@@ -59,8 +59,28 @@ pub fn import(
 
     let (source_vault, imported): (Option<String>, Vec<Record>) = match value {
         serde_json::Value::Array(_) => {
-            let records = serde_json::from_value(value)
+            let records: Vec<Record> = serde_json::from_value(value)
                 .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+
+            let encrypted: Vec<&str> = records
+                .iter()
+                .filter(|record| {
+                    !record.is_unencrypted
+                        || crypto::is_v2(&record.secret)
+                        || crypto::is_v3(&record.secret)
+                })
+                .map(|record| record.alias.as_str())
+                .collect();
+
+            if !encrypted.is_empty() {
+                return Err(format!(
+                    "Encrypted records cannot be imported from a JSON array: {}. \
+                     Export the source vault as a vault envelope instead.",
+                    encrypted.join(", ")
+                )
+                .into());
+            }
+
             (None, records)
         }
         serde_json::Value::Object(_) => {

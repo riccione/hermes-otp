@@ -403,7 +403,8 @@ record is present:
 `type` defaults to `totp` and `counter` to `0` when reading older exports.
 Importing an envelope unwraps both the source and destination vaults with the
 same master password, then re-encrypts every imported record under the
-destination key. Array imports keep their records as-is.
+destination key. Array imports accept plaintext records only; encrypted records
+are rejected and must be imported as a vault envelope.
 
 ### Change the master password
 

@@ -206,16 +206,26 @@ pub fn ls(
     let failed: Vec<&str> = match format {
         OutputFormat::Json => {
             let otps: Vec<Result<String, &str>> = rows.iter().map(Row::otp).collect();
-            print_json(&rows, &otps, alias_filter.is_some())?;
-            failed_aliases(&rows, &otps)
+            let failed = failed_aliases(&rows, &otps);
+            if let Err(error) = print_json(&rows, &otps, alias_filter.is_some())
+                && !error.is_broken_pipe()
+            {
+                return Err(error);
+            }
+            failed
         }
         OutputFormat::Table => {
             if quiet {
                 let otps: Vec<Result<String, &str>> = rows.iter().map(Row::otp).collect();
-                print_table(&rows, &otps, alias_filter.is_some(), quiet);
-                failed_aliases(&rows, &otps)
+                let failed = failed_aliases(&rows, &otps);
+                if let Err(error) = print_table(&rows, &otps, alias_filter.is_some(), quiet)
+                    && !error.is_broken_pipe()
+                {
+                    return Err(error);
+                }
+                failed
             } else {
-                Table::new(&rows, alias_filter.is_some()).render()
+                Table::new(&rows, alias_filter.is_some()).render()?
             }
         }
     };

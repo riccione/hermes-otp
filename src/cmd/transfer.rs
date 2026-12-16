@@ -1,18 +1,20 @@
 //! Export and import of codex JSON.
 
 use crate::crypto;
+use crate::error::AppError;
 use crate::file;
 use crate::models::Record;
+use crate::output;
 use crate::vault::{self, KeyMode};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
-pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), String> {
+pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
     let codex = file::read_codex(codex_path)?;
 
     if codex.records.is_empty() {
-        return Err("No records to export.".to_string());
+        return Err("No records to export.".into());
     }
 
     let count = codex.records.len();
@@ -37,7 +39,10 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), String> {
     .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
     file::secure_file(output_path).map_err(|e| e.to_string())?;
 
-    println!("Exported {count} records to '{}'.", output_path.display());
+    output::stdout_line(format_args!(
+        "Exported {count} records to '{}'.",
+        output_path.display()
+    ))?;
     Ok(())
 }
 
@@ -45,7 +50,7 @@ pub fn import(
     codex_path: &Path,
     input_path: &Path,
     password: &Option<String>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let content = std::fs::read_to_string(input_path)
         .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?;
 
@@ -70,16 +75,16 @@ pub fn import(
                 .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
 
             if !(3..=4).contains(&envelope.version) {
-                return Err(format!("Unsupported vault version {}.", envelope.version));
+                return Err(format!("Unsupported vault version {}.", envelope.version).into());
             }
 
             (Some(envelope.vault), envelope.records)
         }
-        _ => return Err("Invalid JSON: expected an array or a vault object.".to_string()),
+        _ => return Err("Invalid JSON: expected an array or a vault object.".into()),
     };
 
     if imported.is_empty() {
-        return Err("No records found in import file.".to_string());
+        return Err("No records found in import file.".into());
     }
 
     // Resolve the import password before taking the lock so an interactive
@@ -109,7 +114,8 @@ pub fn import(
             return Err(format!(
                 "Alias '{}' already exists in codex. Aborting import.",
                 record.alias
-            ));
+            )
+            .into());
         }
     }
 
@@ -129,7 +135,8 @@ pub fn import(
         return Err(format!(
             "Duplicate aliases in import file: {}. Aborting.",
             duplicates.join(", ")
-        ));
+        )
+        .into());
     }
 
     // A vault envelope carries records encrypted with its own key, so they
@@ -176,6 +183,6 @@ pub fn import(
     file::write_codex_atomic(codex_path, &codex)?;
 
     let count = codex.records.len();
-    println!("Successfully imported {count} records total.");
+    output::stdout_line(format_args!("Successfully imported {count} records total."))?;
     Ok(())
 }

@@ -383,3 +383,58 @@ fn import_rejects_wrong_master_password() -> Result<(), Box<dyn std::error::Erro
 
     Ok(())
 }
+
+#[test]
+fn export_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let export_file = NamedTempFile::new()?;
+
+    hermes(codex.path())
+        .arg("add")
+        .args(["closed-export", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let mut command = hermes_process(codex.path());
+    command.arg("export").arg("-o").arg(export_file.path());
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(export_file.path())?)?;
+    assert_eq!(json["records"][0]["alias"], "closed-export");
+
+    Ok(())
+}
+
+#[test]
+fn import_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let json_file = NamedTempFile::new()?;
+
+    let records = serde_json::json!([{
+        "alias": "closed-import",
+        "secret": CODE,
+        "is_unencrypted": true,
+        "algorithm": "sha1",
+        "digits": 6,
+        "period": 30,
+        "created_at": 1000000
+    }]);
+    std::fs::write(json_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    let mut command = hermes_process(codex.path());
+    command.arg("import").arg(json_file.path());
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    hermes(codex.path())
+        .arg("ls")
+        .args(["closed-import", "-q"])
+        .assert()
+        .success();
+
+    Ok(())
+}

@@ -369,3 +369,20 @@ fn parallel_hotp_calls_consume_unique_counters() -> Result<(), Box<dyn std::erro
 
     Ok(())
 }
+
+#[test]
+fn hotp_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    add_hotp(path, "bank", 0);
+
+    let mut command = hermes_process(path);
+    command.args(["hotp", "bank", "-q", "--password", PASSWORD]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+    assert_eq!(stored_counter(path), 1);
+
+    Ok(())
+}

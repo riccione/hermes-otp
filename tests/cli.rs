@@ -315,3 +315,14 @@ fn concurrent_adds_keep_both_records() -> Result<(), Box<dyn std::error::Error>>
 
     Ok(())
 }
+
+#[test]
+fn completions_tolerate_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hermes-otp"));
+    command.args(["completions", "bash"]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    Ok(())
+}

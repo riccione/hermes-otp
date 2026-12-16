@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 use assert_cmd::cargo::cargo_bin_cmd;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use tempfile::NamedTempFile;
 
 pub const CODE: &str = "BQZH47HMIUUQOQVAXO3MCRUP3OGR3OIL";
@@ -12,6 +14,46 @@ pub fn hermes(path: &std::path::Path) -> assert_cmd::Command {
     let mut cmd = cargo_bin_cmd!("hermes-otp");
     cmd.arg("--path").arg(path);
     cmd
+}
+
+/// A plain `std::process::Command` for the built binary, pointed at `path`.
+pub fn hermes_process(path: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hermes-otp"));
+    command.arg("--path").arg(path);
+    command
+}
+
+/// Runs `command` with the read end of its stdout pipe already closed.
+pub fn run_with_closed_stdout(mut command: Command) -> std::io::Result<Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    drop(child.stdout.take());
+    child.wait_with_output()
+}
+
+/// Asserts that a command survived a closed stdout without panicking.
+pub fn assert_survived_closed_stdout(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "command failed after stdout closed: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "command panicked after stdout closed: {stderr}"
+    );
+}
+
+/// Writes a plaintext codex with enough records to exceed a pipe buffer.
+pub fn write_plaintext_records(path: &Path, count: usize) -> std::io::Result<()> {
+    let mut content = String::new();
+    for index in 0..count {
+        content.push_str(&format!(
+            r#"{{"alias":"a{index}","secret":"{CODE}","is_unencrypted":true,"algorithm":"sha1","digits":6,"period":30,"created_at":1}}"#
+        ));
+        content.push('\n');
+    }
+    std::fs::write(path, content)
 }
 
 pub fn export_json(

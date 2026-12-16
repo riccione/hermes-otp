@@ -166,7 +166,10 @@ hermes-otp hotp bank
 
 ## Scripting & Automation
 
-Hermes-OTP is designed not to break your scripts.
+Hermes-OTP is designed not to break your scripts. A downstream reader that
+closes the pipe early (for example `hermes-otp ls -q | head -n 1`) is treated
+as success: Hermes-OTP stops writing and exits `0` instead of panicking with a
+broken pipe.
 
 **A bare code:**
 

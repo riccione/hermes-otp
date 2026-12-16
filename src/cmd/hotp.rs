@@ -5,8 +5,8 @@ use crate::crypto;
 use crate::error::AppError;
 use crate::file;
 use crate::otp;
+use crate::output;
 use crate::vault::{self, KeyMode};
-use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -94,21 +94,15 @@ pub fn hotp(
                 "counter": counter,
                 "next_counter": next,
             });
-            let json = serde_json::to_string_pretty(&value)
+            let mut json = serde_json::to_string_pretty(&value)
                 .map_err(|e| format!("serialization error: {e}"))?;
-            let mut stdout = std::io::stdout();
-            if let Err(e) = writeln!(stdout, "{json}")
-                && e.kind() != std::io::ErrorKind::BrokenPipe
-            {
-                return Err(e.to_string().into());
-            }
+            json.push('\n');
+            output::stdout_bytes(json.as_bytes())?;
         }
         OutputFormat::Table => {
-            if quiet {
-                println!("{code}");
-            } else {
-                println!("{code}");
-                eprintln!("counter {counter} -> {next}");
+            output::stdout_line(format_args!("{code}"))?;
+            if !quiet {
+                output::status_line(format_args!("counter {counter} -> {next}"));
             }
         }
     }

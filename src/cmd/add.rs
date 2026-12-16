@@ -1,10 +1,12 @@
 //! Creating records: direct secrets, otpauth URIs, and batch imports.
 
 use crate::crypto;
+use crate::error::AppError;
 use crate::file;
 use crate::models::{OtpType, Record};
 use crate::otp;
 use crate::otpauth;
+use crate::output;
 use crate::vault::{self, KeyMode};
 use std::path::Path;
 
@@ -48,7 +50,7 @@ pub fn add(
     otp_type: OtpType,
     counter: u64,
     password: &Option<String>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let clean_code = otp::normalize_secret(code)?;
 
     // reject parameters the generator could not honor
@@ -73,7 +75,7 @@ pub fn add(
     };
 
     if codex.records.iter().any(|r| r.alias == *alias) {
-        return Err(format!("Alias '{alias}' already exists."));
+        return Err(format!("Alias '{alias}' already exists.").into());
     }
 
     let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
@@ -98,23 +100,25 @@ pub fn add(
 
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Record saved.");
+    output::stdout_line(format_args!("Record saved."))?;
 
     if otp_type.is_hotp() {
         // HOTP generation advances the counter, so only the dedicated command
         // prints a code.
-        println!("Run `hermes-otp hotp {alias}` to generate a code.");
+        output::stdout_line(format_args!(
+            "Run `hermes-otp hotp {alias}` to generate a code."
+        ))?;
     } else {
         match otp::generate_otp(&clean_code, algorithm, digits, period as u64) {
-            Ok(code) => println!("{code}"),
-            Err(_) => println!("Error: failed to generate OTP"),
+            Ok(code) => output::stdout_line(format_args!("{code}"))?,
+            Err(_) => output::stdout_line(format_args!("Error: failed to generate OTP"))?,
         }
     }
 
     Ok(())
 }
 
-pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Result<(), String> {
+pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Result<(), AppError> {
     let parsed = otpauth::parse(uri)?;
     let alias = parsed.alias.clone();
 
@@ -131,7 +135,7 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
     };
 
     if codex.records.iter().any(|r| r.alias == alias) {
-        return Err(format!("Alias '{alias}' already exists."));
+        return Err(format!("Alias '{alias}' already exists.").into());
     }
 
     let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
@@ -156,11 +160,11 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
 
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Record saved: {alias}");
+    output::stdout_line(format_args!("Record saved: {alias}"))?;
     Ok(())
 }
 
-pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), String> {
+pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), AppError> {
     let parsed_records = otpauth::parse_batch(file_path)?;
     let count = parsed_records.len();
 
@@ -178,10 +182,7 @@ pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Res
 
     for parsed in &parsed_records {
         if codex.records.iter().any(|r| r.alias == parsed.alias) {
-            return Err(format!(
-                "Alias '{}' already exists. Aborting batch.",
-                parsed.alias
-            ));
+            return Err(format!("Alias '{}' already exists. Aborting batch.", parsed.alias).into());
         }
     }
 
@@ -211,6 +212,6 @@ pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Res
 
     file::write_codex_atomic(path, &codex)?;
 
-    println!("Successfully imported {count} records.");
+    output::stdout_line(format_args!("Successfully imported {count} records."))?;
     Ok(())
 }

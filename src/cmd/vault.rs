@@ -1,12 +1,14 @@
 //! Master password changes.
 
 use crate::crypto;
+use crate::error::AppError;
 use crate::file;
+use crate::output;
 use crate::vault::{self as keys, KeyMode};
 use std::path::Path;
 use zeroize::Zeroizing;
 
-pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Result<(), String> {
+pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Result<(), AppError> {
     // Resolve the passwords before taking the lock so interactive prompts do
     // not block other processes.
     let current_password = keys::resolve_current_password(current)?;
@@ -37,7 +39,7 @@ pub fn passwd(path: &Path, current: &Option<String>, new: &Option<String>) -> Re
 
     save_records_routine(path, &codex)?;
 
-    println!("Master password updated.");
+    output::stdout_line(format_args!("Master password updated."))?;
     Ok(())
 }
 

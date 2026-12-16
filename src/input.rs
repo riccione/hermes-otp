@@ -7,6 +7,8 @@ use zeroize::Zeroizing;
 
 /// Maximum bytes accepted for a password read from a file or stdin.
 const MAX_PASSWORD_BYTES: usize = 64 * 1024;
+/// Maximum bytes accepted for an OTP secret or otpauth URI read from stdin.
+const MAX_SECRET_BYTES: usize = 16 * 1024;
 
 fn read_limited<R: Read>(
     mut reader: R,
@@ -56,6 +58,10 @@ pub(crate) fn read_password_stdin() -> Result<Zeroizing<String>, String> {
         MAX_PASSWORD_BYTES,
         "Password from stdin",
     )
+}
+
+pub(crate) fn read_secret_stdin() -> Result<Zeroizing<String>, String> {
+    read_limited(io::stdin().lock(), MAX_SECRET_BYTES, "Secret from stdin")
 }
 
 #[cfg(test)]

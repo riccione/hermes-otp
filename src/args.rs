@@ -69,6 +69,9 @@ pub enum Commands {
         /// Secret code or otpauth:// URI (required unless using --otpauth or --import)
         #[clap(short = 'c', long)]
         code: Option<String>,
+        /// Read the secret code or otpauth:// URI from standard input
+        #[clap(long, conflicts_with_all = ["code", "otpauth", "import", "password_stdin"])]
+        code_stdin: bool,
         /// Hash algorithm [default: sha1]
         #[arg(short = 'a', long, value_enum, conflicts_with_all = ["otpauth", "import"])]
         algorithm: Option<Algorithm>,
@@ -99,8 +102,11 @@ pub enum Commands {
     Update {
         alias: String,
         /// New secret code. Omit when only resetting --counter.
-        #[clap(short = 'c', long, required_unless_present = "counter")]
+        #[clap(short = 'c', long, required_unless_present_any = ["counter", "code_stdin"])]
         code: Option<String>,
+        /// Read the new secret code from standard input
+        #[clap(long, conflicts_with_all = ["code", "password_stdin"])]
+        code_stdin: bool,
         /// Reset the HOTP counter to this value before the next code
         #[clap(long)]
         counter: Option<u64>,

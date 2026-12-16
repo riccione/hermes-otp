@@ -8,15 +8,16 @@ use crate::otp;
 use crate::output;
 use crate::vault::{self, KeyMode};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 pub fn update_code(
     path: &Path,
     alias: &str,
-    new_code: &Option<String>,
+    new_code: Option<&str>,
     counter: Option<u64>,
     password: &PasswordArgs,
 ) -> Result<(), AppError> {
-    let clean_code = new_code.as_deref().map(otp::normalize_secret).transpose()?;
+    let clean_code = new_code.map(otp::normalize_secret).transpose()?;
 
     // Resolve the password before taking the lock so an interactive prompt
     // cannot block other processes.
@@ -69,7 +70,9 @@ pub fn update_code(
             None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
                 .ok_or("No vault key available.")?,
         };
-        let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
+        let clean_code = Zeroizing::new(clean_code);
+        let secret =
+            crypto::encrypt_record(clean_code.as_str(), &key, alias).map_err(|e| e.to_string())?;
 
         let record = &mut codex.records[index];
         record.secret = secret;

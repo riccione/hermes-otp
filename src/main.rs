@@ -63,6 +63,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
         Commands::Add {
             alias,
             code,
+            code_stdin,
             algorithm,
             digits,
             period,
@@ -83,43 +84,51 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                 cmd::add_from_otpauth(&codex_path, &uri, &password)?;
             } else if let Some(file_path) = import_file {
                 cmd::add_batch(&codex_path, &file_path, &password)?;
-            } else if let Some(uri) = code.as_deref().filter(|c| c.starts_with("otpauth://")) {
-                // A URI passed via -c already carries its own parameters.
-                if custom_params {
-                    return Err("cannot combine record flags \
-                                (--algorithm/--digits/--period/--hotp/--counter) \
-                                with an otpauth:// URI. Nothing was changed."
-                        .into());
-                }
-
-                if alias.is_some() {
-                    return Err("an otpauth:// URI already contains the alias; \
-                                do not pass ALIAS as well. Nothing was changed."
-                        .into());
-                }
-
-                cmd::add_from_otpauth(&codex_path, uri, &password)?;
             } else {
-                let alias = alias.ok_or("alias is required")?;
-                let code = code.ok_or("code is required")?;
-
-                let otp_type = if hotp {
-                    crate::models::OtpType::Hotp
+                let code = if code_stdin {
+                    Some(input::read_secret_stdin()?)
                 } else {
-                    crate::models::OtpType::Totp
+                    code.map(zeroize::Zeroizing::new)
                 };
 
-                cmd::add(
-                    &codex_path,
-                    &alias,
-                    &code,
-                    algorithm.unwrap_or_default().as_str(),
-                    digits.unwrap_or(6),
-                    period.unwrap_or(30),
-                    otp_type,
-                    counter.unwrap_or(0),
-                    &password,
-                )?;
+                if let Some(uri) = code.as_deref().filter(|c| c.starts_with("otpauth://")) {
+                    // A URI passed via -c already carries its own parameters.
+                    if custom_params {
+                        return Err("cannot combine record flags \
+                                    (--algorithm/--digits/--period/--hotp/--counter) \
+                                    with an otpauth:// URI. Nothing was changed."
+                            .into());
+                    }
+
+                    if alias.is_some() {
+                        return Err("an otpauth:// URI already contains the alias; \
+                                    do not pass ALIAS as well. Nothing was changed."
+                            .into());
+                    }
+
+                    cmd::add_from_otpauth(&codex_path, uri, &password)?;
+                } else {
+                    let alias = alias.ok_or("alias is required")?;
+                    let code = code.ok_or("code is required")?;
+
+                    let otp_type = if hotp {
+                        crate::models::OtpType::Hotp
+                    } else {
+                        crate::models::OtpType::Totp
+                    };
+
+                    cmd::add(
+                        &codex_path,
+                        &alias,
+                        code.as_str(),
+                        algorithm.unwrap_or_default().as_str(),
+                        digits.unwrap_or(6),
+                        period.unwrap_or(30),
+                        otp_type,
+                        counter.unwrap_or(0),
+                        &password,
+                    )?;
+                }
             }
         }
 
@@ -130,10 +139,22 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
         Commands::Update {
             alias,
             code,
+            code_stdin,
             counter,
             password,
         } => {
-            cmd::update_code(&codex_path, &alias, &code, counter, &password)?;
+            let code = if code_stdin {
+                Some(input::read_secret_stdin()?)
+            } else {
+                code.map(zeroize::Zeroizing::new)
+            };
+            cmd::update_code(
+                &codex_path,
+                &alias,
+                code.as_ref().map(|code| code.as_str()),
+                counter,
+                &password,
+            )?;
         }
 
         Commands::Passwd {

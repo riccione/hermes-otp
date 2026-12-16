@@ -215,3 +215,101 @@ fn passwd_rejects_conflicting_new_password_sources() -> Result<(), Box<dyn std::
 
     Ok(())
 }
+
+#[test]
+fn code_stdin_adds_and_updates_records() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+
+    hermes(codex.path())
+        .args(["add", "github", "--code-stdin", "--password"])
+        .arg(PASSWORD)
+        .write_stdin(format!("{CODE}\n"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Record saved."));
+
+    hermes(codex.path())
+        .args(["ls", "github", "-q", "--password"])
+        .arg(PASSWORD)
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    let replacement = "GEZDGNBVGY3TQOJQ";
+    hermes(codex.path())
+        .args(["update", "github", "--code-stdin", "--password"])
+        .arg(PASSWORD)
+        .write_stdin(format!("{replacement}\r\n"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("successfully updated"));
+
+    hermes(codex.path())
+        .args(["ls", "github", "-q", "--password"])
+        .arg(PASSWORD)
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    Ok(())
+}
+
+#[test]
+fn code_stdin_accepts_otpauth_uri() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let uri = "otpauth://totp/URI:stdin?secret=JBSWY3DPEHPK3PXP&issuer=URI&digits=8";
+
+    hermes(codex.path())
+        .args(["add", "--code-stdin", "--password"])
+        .arg(PASSWORD)
+        .write_stdin(format!("{uri}\n"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Record saved: URI:stdin"));
+
+    hermes(codex.path())
+        .args(["ls", "URI:stdin", "-q", "--password"])
+        .arg(PASSWORD)
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{8}")?);
+
+    Ok(())
+}
+
+#[test]
+fn code_stdin_rejects_empty_secret() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+
+    hermes(codex.path())
+        .args(["add", "empty", "--code-stdin", "--password"])
+        .arg(PASSWORD)
+        .write_stdin("\n")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("secret is empty"));
+
+    assert!(std::fs::read_to_string(codex.path())?.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn code_stdin_conflicts_with_other_inputs() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let uri = "otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP";
+
+    for args in [
+        vec!["add", "github", "-c", CODE, "--code-stdin"],
+        vec!["add", "--otpauth", uri, "--code-stdin"],
+        vec!["add", "--import", "batch.txt", "--code-stdin"],
+        vec!["add", "github", "--code-stdin", "--password-stdin"],
+        vec!["update", "github", "-c", CODE, "--code-stdin"],
+        vec!["update", "github", "--code-stdin", "--password-stdin"],
+    ] {
+        hermes(codex.path()).args(args).assert().failure().code(2);
+    }
+
+    Ok(())
+}

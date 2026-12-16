@@ -36,11 +36,17 @@ impl Algorithm {
     }
 }
 
-#[derive(clap::Args)]
-pub struct EncryptArgs {
+#[derive(clap::Args, Debug, Default)]
+pub struct PasswordArgs {
     /// WARNING: Using this flag leaves password in shell history.
-    #[clap(long, verbatim_doc_comment)]
+    #[clap(long, verbatim_doc_comment, conflicts_with_all = ["password_file", "password_stdin"])]
     pub password: Option<String>,
+    /// Read the password from FILE (one trailing line ending is removed)
+    #[clap(long, value_name = "FILE", conflicts_with_all = ["password", "password_stdin"])]
+    pub password_file: Option<PathBuf>,
+    /// Read the password from standard input (one trailing line ending is removed)
+    #[clap(long, conflicts_with_all = ["password", "password_file"])]
+    pub password_stdin: bool,
 }
 
 const QUIET_LONG_HELP: &str = "Plain output, intended for scripts and pipelines: no countdown bar and no \"Press any key to exit\" prompt.
@@ -85,7 +91,7 @@ pub enum Commands {
         #[clap(long, conflicts_with_all = ["code", "otpauth"])]
         import: Option<String>,
         #[clap(flatten)]
-        encryption: EncryptArgs,
+        password: PasswordArgs,
     },
     /// Remove code from hermes-otp
     Remove { alias: String },
@@ -99,24 +105,25 @@ pub enum Commands {
         #[clap(long)]
         counter: Option<u64>,
         #[clap(flatten)]
-        encryption: EncryptArgs,
+        password: PasswordArgs,
     },
     /// Change the master password of the vault
     Passwd {
-        /// WARNING: Using this flag leaves the current password in shell history.
-        #[clap(long, verbatim_doc_comment)]
-        password: Option<String>,
+        #[clap(flatten)]
+        password: PasswordArgs,
         /// WARNING: Using this flag leaves the new password in shell history.
-        #[clap(long, verbatim_doc_comment)]
+        #[clap(long, verbatim_doc_comment, conflicts_with = "new_password_file")]
         new_password: Option<String>,
+        /// Read the new password from FILE (one trailing line ending is removed)
+        #[clap(long, value_name = "FILE", conflicts_with = "new_password")]
+        new_password_file: Option<PathBuf>,
     },
     /// Rename alias
     Rename {
         old_alias: String,
         new_alias: String,
-        /// WARNING: Using this flag leaves the password in shell history.
-        #[clap(long, verbatim_doc_comment)]
-        password: Option<String>,
+        #[clap(flatten)]
+        password: PasswordArgs,
     },
     /// Get codes for all/alias records
     Ls {
@@ -137,9 +144,8 @@ pub enum Commands {
         fuzzy: bool,
         #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
-        /// WARNING: Using this flag leaves the password in shell history.
-        #[clap(long, verbatim_doc_comment)]
-        password: Option<String>,
+        #[clap(flatten)]
+        password: PasswordArgs,
     },
     /// Generate the next HOTP code and advance its counter
     Hotp {
@@ -150,9 +156,8 @@ pub enum Commands {
         quiet: bool,
         #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
-        /// WARNING: Using this flag leaves the password in shell history.
-        #[clap(long, verbatim_doc_comment)]
-        password: Option<String>,
+        #[clap(flatten)]
+        password: PasswordArgs,
     },
     /// Show location of codex file
     Config,
@@ -172,8 +177,7 @@ pub enum Commands {
     Import {
         /// Input JSON file path
         input: PathBuf,
-        /// WARNING: Using this flag leaves the password in shell history.
-        #[clap(long, verbatim_doc_comment)]
-        password: Option<String>,
+        #[clap(flatten)]
+        password: PasswordArgs,
     },
 }

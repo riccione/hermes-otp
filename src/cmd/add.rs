@@ -1,5 +1,6 @@
 //! Creating records: direct secrets, otpauth URIs, and batch imports.
 
+use crate::args::PasswordArgs;
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -50,7 +51,7 @@ pub fn add(
     period: u32,
     otp_type: OtpType,
     counter: u64,
-    password: &Option<String>,
+    password: &PasswordArgs,
 ) -> Result<(), AppError> {
     let clean_code = otp::normalize_secret(code)?;
 
@@ -119,7 +120,7 @@ pub fn add(
     Ok(())
 }
 
-pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Result<(), AppError> {
+pub fn add_from_otpauth(path: &Path, uri: &str, password: &PasswordArgs) -> Result<(), AppError> {
     let parsed = otpauth::parse(uri)?;
     let alias = parsed.alias.clone();
 
@@ -165,7 +166,7 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
     Ok(())
 }
 
-pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), AppError> {
+pub fn add_batch(path: &Path, file_path: &str, password: &PasswordArgs) -> Result<(), AppError> {
     let parsed_records = otpauth::parse_batch(file_path)?;
 
     let mut seen = HashSet::with_capacity(parsed_records.len());

@@ -1,39 +1,48 @@
 //! Vault key unlocking, password resolution, and v2 -> v3 migration.
 
+use crate::args::PasswordArgs;
 use crate::crypto;
 use crate::file;
+use crate::input;
 use crate::output;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 /// A resolved password kept in memory only for the duration of the command.
 pub(crate) type Password = Zeroizing<String>;
 
-fn resolve_with_prompt(password: &Option<String>, prompt: &str) -> Result<Password, String> {
-    password
-        .as_deref()
-        .map(|password| Zeroizing::new(password.to_string()))
-        .or_else(|| {
-            std::env::var("HERMES_OTP_PASSWORD")
-                .ok()
-                .map(Zeroizing::new)
-        })
-        .map(Ok)
-        .unwrap_or_else(|| {
-            rpassword::prompt_password(prompt)
-                .map(Zeroizing::new)
-                .map_err(|e| format!("TTY error: {e}"))
+fn resolve_with_prompt(password: &PasswordArgs, prompt: &str) -> Result<Password, String> {
+    if let Some(password) = &password.password {
+        return Ok(Zeroizing::new(password.clone()));
+    }
+    if let Some(path) = &password.password_file {
+        return input::read_password_file(path);
+    }
+    if password.password_stdin {
+        return input::read_password_stdin();
+    }
+    if let Ok(password) = std::env::var("HERMES_OTP_PASSWORD") {
+        return Ok(Zeroizing::new(password));
+    }
+
+    rpassword::prompt_password(prompt)
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            format!(
+                "Could not read password from the terminal ({e}); \
+                 use --password-file, --password-stdin, or HERMES_OTP_PASSWORD."
+            )
         })
 }
 
-pub(crate) fn resolve_password(password: &Option<String>) -> Result<Password, String> {
+pub(crate) fn resolve_password(password: &PasswordArgs) -> Result<Password, String> {
     resolve_with_prompt(password, "Enter password: ")
 }
 
 fn resolve_vault_password(password: &Option<Password>) -> Result<Password, String> {
     match password {
         Some(password) => Ok(Zeroizing::new(password.as_str().to_string())),
-        None => resolve_password(&None),
+        None => resolve_password(&PasswordArgs::default()),
     }
 }
 
@@ -140,11 +149,24 @@ pub(crate) fn unlock(
     Ok(Some(key))
 }
 
-pub(crate) fn resolve_current_password(current: &Option<String>) -> Result<Password, String> {
+pub(crate) fn resolve_current_password(current: &PasswordArgs) -> Result<Password, String> {
     resolve_with_prompt(current, "Enter current password: ")
 }
 
-pub(crate) fn prompt_new_password() -> Result<Password, String> {
+pub(crate) fn resolve_new_password(
+    password: &Option<String>,
+    password_file: &Option<PathBuf>,
+) -> Result<Password, String> {
+    if let Some(password) = password {
+        return Ok(Zeroizing::new(password.clone()));
+    }
+    if let Some(path) = password_file {
+        return input::read_password_file(path);
+    }
+    prompt_new_password()
+}
+
+fn prompt_new_password() -> Result<Password, String> {
     let first = rpassword::prompt_password("Enter new password: ")
         .map(Zeroizing::new)
         .map_err(|e| format!("TTY error: {e}"))?;

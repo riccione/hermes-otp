@@ -1,5 +1,6 @@
 //! Mutating existing records: update, rename, and remove.
 
+use crate::args::PasswordArgs;
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -13,7 +14,7 @@ pub fn update_code(
     alias: &str,
     new_code: &Option<String>,
     counter: Option<u64>,
-    password: &Option<String>,
+    password: &PasswordArgs,
 ) -> Result<(), AppError> {
     let clean_code = new_code.as_deref().map(otp::normalize_secret).transpose()?;
 
@@ -105,7 +106,7 @@ pub fn rename(
     path: &Path,
     old_alias: &str,
     new_alias: &str,
-    password: &Option<String>,
+    password: &PasswordArgs,
 ) -> Result<(), AppError> {
     let _lock = file::lock_codex(path)?;
 

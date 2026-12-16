@@ -7,6 +7,7 @@ mod cmd;
 mod crypto;
 mod error;
 mod file;
+mod input;
 mod models;
 mod otp;
 mod otpauth;
@@ -69,7 +70,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             counter,
             otpauth: otpauth_uri,
             import: import_file,
-            encryption,
+            password,
         } => {
             // Defaults are applied below so we can tell when the user set them.
             let custom_params = algorithm.is_some()
@@ -79,9 +80,9 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                 || counter.is_some();
 
             if let Some(uri) = otpauth_uri {
-                cmd::add_from_otpauth(&codex_path, &uri, &encryption.password)?;
+                cmd::add_from_otpauth(&codex_path, &uri, &password)?;
             } else if let Some(file_path) = import_file {
-                cmd::add_batch(&codex_path, &file_path, &encryption.password)?;
+                cmd::add_batch(&codex_path, &file_path, &password)?;
             } else if let Some(uri) = code.as_deref().filter(|c| c.starts_with("otpauth://")) {
                 // A URI passed via -c already carries its own parameters.
                 if custom_params {
@@ -97,7 +98,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                         .into());
                 }
 
-                cmd::add_from_otpauth(&codex_path, uri, &encryption.password)?;
+                cmd::add_from_otpauth(&codex_path, uri, &password)?;
             } else {
                 let alias = alias.ok_or("alias is required")?;
                 let code = code.ok_or("code is required")?;
@@ -117,7 +118,7 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                     period.unwrap_or(30),
                     otp_type,
                     counter.unwrap_or(0),
-                    &encryption.password,
+                    &password,
                 )?;
             }
         }
@@ -130,16 +131,17 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             alias,
             code,
             counter,
-            encryption,
+            password,
         } => {
-            cmd::update_code(&codex_path, &alias, &code, counter, &encryption.password)?;
+            cmd::update_code(&codex_path, &alias, &code, counter, &password)?;
         }
 
         Commands::Passwd {
             password,
             new_password,
+            new_password_file,
         } => {
-            cmd::passwd(&codex_path, &password, &new_password)?;
+            cmd::passwd(&codex_path, &password, &new_password, &new_password_file)?;
         }
 
         Commands::Rename {

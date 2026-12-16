@@ -289,6 +289,14 @@ pub fn ensure_dir_exists(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn copy_atomic(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(source)?;
+    write_atomic(destination, |file| {
+        std::io::copy(&mut source, file)?;
+        Ok(())
+    })
+}
+
 fn perform_backup(path: &Path, extension: &str) -> io::Result<PathBuf> {
     if !path.exists() {
         return Err(io::Error::new(
@@ -300,10 +308,7 @@ fn perform_backup(path: &Path, extension: &str) -> io::Result<PathBuf> {
     let mut backup_path = path.to_path_buf();
     backup_path.set_extension(extension);
 
-    // std::fs::copy copies the source's mode bits, so a codex that was
-    // world-readable would otherwise produce a world-readable backup
-    std::fs::copy(path, &backup_path)?;
-    secure_file(&backup_path)?;
+    copy_atomic(path, &backup_path)?;
 
     Ok(backup_path)
 }
@@ -329,12 +334,22 @@ pub fn backup_pre_v3(path: &Path) -> io::Result<Option<PathBuf>> {
     let mut backup_path = path.to_path_buf();
     backup_path.set_extension("pre-v3.bak");
 
-    if backup_path.exists() {
-        return Ok(None);
+    match fs::symlink_metadata(&backup_path) {
+        Ok(metadata) if metadata.file_type().is_file() => return Ok(None),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Backup path '{}' is not a regular file.",
+                    backup_path.display()
+                ),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
 
-    std::fs::copy(path, &backup_path)?;
-    secure_file(&backup_path)?;
+    copy_atomic(path, &backup_path)?;
 
     Ok(Some(backup_path))
 }
@@ -421,7 +436,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{temp_path, write_atomic};
+    use super::{backup_pre_v3, create_routine_backup, temp_path, write_atomic};
     use std::io::Write;
     use std::path::Path;
 
@@ -457,6 +472,64 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "sentinel");
         assert!(path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn routine_backup_does_not_follow_planted_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        let backup = dir.path().join("codex.bak");
+        let victim = dir.path().join("victim");
+        std::fs::write(&codex, "codex contents").unwrap();
+        std::fs::write(&victim, "sentinel").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&victim, &backup).unwrap();
+
+        let returned = create_routine_backup(&codex).unwrap();
+
+        assert_eq!(returned, backup);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "sentinel");
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(
+            !std::fs::symlink_metadata(&backup)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "codex contents");
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_v3_backup_rejects_planted_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        let backup = dir.path().join("codex.pre-v3.bak");
+        let victim = dir.path().join("victim");
+        std::fs::write(&codex, "v2 codex").unwrap();
+        std::fs::write(&victim, "sentinel").unwrap();
+
+        symlink(&victim, &backup).unwrap();
+        assert!(backup_pre_v3(&codex).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "sentinel");
+
+        std::fs::remove_file(&backup).unwrap();
+        let missing = dir.path().join("missing");
+        symlink(&missing, &backup).unwrap();
+        assert!(backup_pre_v3(&codex).is_err());
+        assert!(!missing.exists());
     }
 
     #[cfg(unix)]

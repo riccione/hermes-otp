@@ -8,6 +8,7 @@ use crate::otp;
 use crate::otpauth;
 use crate::output;
 use crate::vault::{self, KeyMode};
+use std::collections::HashSet;
 use std::path::Path;
 
 /* Validate code - check if it is a valid base32
@@ -166,6 +167,23 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
 
 pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), AppError> {
     let parsed_records = otpauth::parse_batch(file_path)?;
+
+    let mut seen = HashSet::with_capacity(parsed_records.len());
+    let mut reported = HashSet::new();
+    let mut duplicates = Vec::new();
+    for parsed in &parsed_records {
+        if !seen.insert(parsed.alias.as_str()) && reported.insert(parsed.alias.as_str()) {
+            duplicates.push(parsed.alias.as_str());
+        }
+    }
+    if !duplicates.is_empty() {
+        return Err(format!(
+            "Duplicate aliases in batch file: {}. Aborting batch.",
+            duplicates.join(", ")
+        )
+        .into());
+    }
+
     let count = parsed_records.len();
 
     let pass = Some(vault::resolve_password(password)?);

@@ -13,6 +13,9 @@ This document outlines the planned development and architectural changes for Her
   so older binaries fail loudly instead of treating HOTP as TOTP.
 - [x] **Closed-pipe safety:** Treat `BrokenPipe` on stdout as success so
   `ls -q | head -n 1`, `add`, and `import` never panic or abort.
+- [x] **Safe secret intake:** `--password-file`/`--password-stdin`,
+  `--new-password-file`, and `--code-stdin`, with bounded zeroizing reads and
+  hidden prompts.
 - [ ] **Clipboard support:** Add a copy flag to `ls`/`hotp` and a TUI binding
   (requires `arboard` or platform tools).
 
@@ -35,8 +38,7 @@ This document outlines the planned development and architectural changes for Her
 - [ ] **TUI Bindings:** Copy the currently selected OTP and search/select within
   the live view.
 - [ ] **Import adapters:** Aegis, andOTP, 2FAS, and QR image import.
-- [ ] **Managed password sources:** `--password-file`/`--password-stdin` and a
-  `doctor`/`info` command.
+- [ ] **`doctor`/`info` command:** Inspect vault health and configuration.
 
 ---
 *Last updated: December 2026*

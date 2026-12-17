@@ -1,5 +1,6 @@
 //! Creating records: direct secrets, otpauth URIs, and batch imports.
 
+use crate::args::PasswordArgs;
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -10,6 +11,7 @@ use crate::output;
 use crate::vault::{self, KeyMode};
 use std::collections::HashSet;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /* Validate code - check if it is a valid base32
 * Here I beleive it is necessary to add some explanation for base32 and TOTP.
@@ -50,9 +52,9 @@ pub fn add(
     period: u32,
     otp_type: OtpType,
     counter: u64,
-    password: &Option<String>,
+    password: &PasswordArgs,
 ) -> Result<(), AppError> {
-    let clean_code = otp::normalize_secret(code)?;
+    let clean_code = Zeroizing::new(otp::normalize_secret(code)?);
 
     // reject parameters the generator could not honor
     if otp_type.is_hotp() {
@@ -81,7 +83,8 @@ pub fn add(
 
     let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
         .ok_or("No vault key available.")?;
-    let secret = crypto::encrypt_record(&clean_code, &key, alias).map_err(|e| e.to_string())?;
+    let secret =
+        crypto::encrypt_record(clean_code.as_str(), &key, alias).map_err(|e| e.to_string())?;
 
     codex.records.push(
         Record::new(
@@ -110,7 +113,7 @@ pub fn add(
             "Run `hermes-otp hotp {alias}` to generate a code."
         ))?;
     } else {
-        match otp::generate_otp(&clean_code, algorithm, digits, period as u64) {
+        match otp::generate_otp(clean_code.as_str(), algorithm, digits, period as u64) {
             Ok(code) => output::stdout_line(format_args!("{code}"))?,
             Err(_) => output::stdout_line(format_args!("Error: failed to generate OTP"))?,
         }
@@ -119,7 +122,7 @@ pub fn add(
     Ok(())
 }
 
-pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Result<(), AppError> {
+pub fn add_from_otpauth(path: &Path, uri: &str, password: &PasswordArgs) -> Result<(), AppError> {
     let parsed = otpauth::parse(uri)?;
     let alias = parsed.alias.clone();
 
@@ -141,7 +144,9 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
 
     let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
         .ok_or("No vault key available.")?;
-    let secret = crypto::encrypt_record(&parsed.secret, &key, &alias).map_err(|e| e.to_string())?;
+    let plaintext = Zeroizing::new(parsed.secret);
+    let secret =
+        crypto::encrypt_record(plaintext.as_str(), &key, &alias).map_err(|e| e.to_string())?;
 
     codex.records.push(Record {
         alias: alias.clone(),
@@ -165,7 +170,7 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &Option<String>) -> Re
     Ok(())
 }
 
-pub fn add_batch(path: &Path, file_path: &str, password: &Option<String>) -> Result<(), AppError> {
+pub fn add_batch(path: &Path, file_path: &str, password: &PasswordArgs) -> Result<(), AppError> {
     let parsed_records = otpauth::parse_batch(file_path)?;
 
     let mut seen = HashSet::with_capacity(parsed_records.len());

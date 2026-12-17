@@ -1,5 +1,6 @@
 //! Export and import of codex JSON.
 
+use crate::args::PasswordArgs;
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -49,7 +50,7 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
 pub fn import(
     codex_path: &Path,
     input_path: &Path,
-    password: &Option<String>,
+    password: &PasswordArgs,
 ) -> Result<(), AppError> {
     let content = std::fs::read_to_string(input_path)
         .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?;

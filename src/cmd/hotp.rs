@@ -1,6 +1,6 @@
 //! Generating HOTP codes: the counter is advanced atomically with the write.
 
-use crate::args::OutputFormat;
+use crate::args::{OutputFormat, PasswordArgs};
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -27,7 +27,7 @@ fn needs_password(path: &Path, alias: &str) -> bool {
 pub fn hotp(
     path: &Path,
     alias: &str,
-    password: &Option<String>,
+    password: &PasswordArgs,
     format: &OutputFormat,
     quiet: bool,
 ) -> Result<(), AppError> {

@@ -1,6 +1,6 @@
 //! Listing and searching records, including table and JSON output.
 
-use crate::args::OutputFormat;
+use crate::args::{OutputFormat, PasswordArgs};
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -27,7 +27,7 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 pub fn ls(
     path: &Path,
     alias_filter: &Option<String>,
-    password: &Option<String>,
+    password: &PasswordArgs,
     format: &OutputFormat,
     quiet: bool,
     exact_match: bool,

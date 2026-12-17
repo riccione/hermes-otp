@@ -1,3 +1,43 @@
+## [1.2.0] - 2026-12-17
+
+### Bug Fixes
+
+- *(output)* Add panic-free stdout and stderr helpers
+- *(render)* Tolerate closed pipes in table and JSON output
+- *(add)* Tolerate closed pipes when saving records
+- *(records)* Tolerate closed pipes in record mutations
+- *(transfer)* Tolerate closed pipes in export and import
+- *(vault)* Tolerate closed pipes when changing the password
+- *(hotp)* Tolerate closed pipes when generating codes
+- *(add)* Reject duplicate aliases in batch imports
+- *(import)* Reject encrypted records in JSON arrays
+- *(backup)* Write snapshots atomically without following symlinks
+- *(passwd)* Clarify missing new password prompt errors
+
+### Documentation
+
+- Document HOTP support
+- Document closed-pipe handling
+- Note duplicate alias rejection for batch imports
+- Document plaintext-only array imports
+- Document safe password and secret intake
+
+### Features
+
+- *(otp)* Add RFC 4226 HOTP generation
+- *(hotp)* Add counter-based records and the hotp command
+- *(ls)* List HOTP counters without advancing them
+- *(cli)* Add safe password input sources
+- *(cli)* Read OTP secrets from stdin
+
+### Miscellaneous Tasks
+
+- *(lint)* Deny panic-prone print macros
+
+### Testing
+
+- *(hotp)* Cover counter advance and round trips
+- *(output)* Cover commands with a closed stdout
 ## [1.1.0] - 2026-12-02
 
 ### Bug Fixes
@@ -19,6 +59,10 @@
 
 - *(crypto)* Zeroize vault keys and derived key material
 - *(cmd)* Zeroize resolved passwords
+
+### Miscellaneous Tasks
+
+- Release hermes-otp version 1.1.0
 
 ### Performance
 

@@ -21,21 +21,29 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
 
     let count = codex.records.len();
 
-    // A headerless vault exports as a plain array (the old format); a v3 vault
-    // exports its wrapped key so it can be restored with the master password.
-    let value = if let Some(vault) = &codex.vault {
-        serde_json::json!({
-            "version": codex.required_version(),
-            "vault": vault,
-            "records": codex.records,
-        })
-    } else {
-        serde_json::json!(codex.records)
-    };
+    #[derive(serde::Serialize)]
+    struct ExportEnvelope<'a> {
+        records: &'a [Record],
+        vault: &'a str,
+        version: u8,
+    }
 
     file::ensure_dir_exists(output_path).map_err(|e| e.to_string())?;
     file::write_atomic(output_path, |file| {
-        serde_json::to_writer_pretty(&mut *file, &value).map_err(std::io::Error::other)?;
+        // A headerless vault exports as a plain array (the old format); a v3
+        // vault exports its wrapped key so it can be restored with the master
+        // password.
+        if let Some(vault) = &codex.vault {
+            let envelope = ExportEnvelope {
+                records: &codex.records,
+                vault: vault.as_str(),
+                version: codex.required_version(),
+            };
+            serde_json::to_writer_pretty(&mut *file, &envelope).map_err(std::io::Error::other)?;
+        } else {
+            serde_json::to_writer_pretty(&mut *file, &codex.records)
+                .map_err(std::io::Error::other)?;
+        }
         file.write_all(b"\n")
     })
     .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
@@ -48,62 +56,66 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct Envelope {
+    version: u8,
+    vault: Zeroizing<String>,
+    records: Vec<Record>,
+}
+
 pub fn import(
     codex_path: &Path,
     input_path: &Path,
     password: &PasswordArgs,
 ) -> Result<(), AppError> {
-    let content = std::fs::read_to_string(input_path)
-        .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?;
+    let content = Zeroizing::new(
+        std::fs::read_to_string(input_path)
+            .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?,
+    );
 
-    let value: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+    let (source_vault, imported): (Option<Zeroizing<String>>, Vec<Record>) =
+        match content.trim_start().as_bytes().first() {
+            Some(b'[') => {
+                let records: Vec<Record> = serde_json::from_str(content.as_str())
+                    .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
 
-    let (source_vault, imported): (Option<String>, Vec<Record>) = match value {
-        serde_json::Value::Array(_) => {
-            let records: Vec<Record> = serde_json::from_value(value)
-                .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+                let encrypted: Vec<&str> = records
+                    .iter()
+                    .filter(|record| {
+                        !record.is_unencrypted
+                            || crypto::is_v2(&record.secret)
+                            || crypto::is_v3(&record.secret)
+                    })
+                    .map(|record| record.alias.as_str())
+                    .collect();
 
-            let encrypted: Vec<&str> = records
-                .iter()
-                .filter(|record| {
-                    !record.is_unencrypted
-                        || crypto::is_v2(&record.secret)
-                        || crypto::is_v3(&record.secret)
-                })
-                .map(|record| record.alias.as_str())
-                .collect();
-
-            if !encrypted.is_empty() {
-                return Err(format!(
-                    "Encrypted records cannot be imported from a JSON array: {}. \
+                if !encrypted.is_empty() {
+                    return Err(format!(
+                        "Encrypted records cannot be imported from a JSON array: {}. \
                      Export the source vault as a vault envelope instead.",
-                    encrypted.join(", ")
-                )
-                .into());
+                        encrypted.join(", ")
+                    )
+                    .into());
+                }
+
+                (None, records)
             }
+            Some(b'{') => {
+                let envelope: Envelope = serde_json::from_str(content.as_str())
+                    .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
 
-            (None, records)
-        }
-        serde_json::Value::Object(_) => {
-            #[derive(serde::Deserialize)]
-            struct Envelope {
-                version: u8,
-                vault: String,
-                records: Vec<Record>,
+                if !(3..=4).contains(&envelope.version) {
+                    return Err(format!("Unsupported vault version {}.", envelope.version).into());
+                }
+
+                (Some(envelope.vault), envelope.records)
             }
-
-            let envelope: Envelope = serde_json::from_value(value)
-                .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
-
-            if !(3..=4).contains(&envelope.version) {
-                return Err(format!("Unsupported vault version {}.", envelope.version).into());
+            _ => {
+                serde_json::from_str::<serde::de::IgnoredAny>(content.as_str())
+                    .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+                return Err("Invalid JSON: expected an array or a vault object.".into());
             }
-
-            (Some(envelope.vault), envelope.records)
-        }
-        _ => return Err("Invalid JSON: expected an array or a vault object.".into()),
-    };
+        };
 
     if imported.is_empty() {
         return Err("No records found in import file.".into());
@@ -165,7 +177,7 @@ pub fn import(
     // have to be re-encrypted under the destination vault key.
     let imported = if let Some(source_vault) = source_vault {
         let pass = import_pass.ok_or("Missing password for the imported vault.")?;
-        let source_key = crypto::unwrap_vault_key(&source_vault, pass.as_str())
+        let source_key = crypto::unwrap_vault_key(source_vault.as_str(), pass.as_str())
             .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
         let destination_key = vault::unlock(
             codex_path,

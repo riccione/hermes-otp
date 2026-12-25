@@ -49,6 +49,34 @@ pub struct PasswordArgs {
     pub password_stdin: bool,
 }
 
+#[derive(clap::Args, Debug, Default)]
+pub struct DestinationPasswordArgs {
+    /// WARNING: Using this flag leaves password in shell history.
+    #[clap(
+        long,
+        verbatim_doc_comment,
+        conflicts_with_all = ["destination_password_file", "destination_password_stdin"]
+    )]
+    pub destination_password: Option<String>,
+    /// Read the destination vault password from FILE (one trailing line ending is removed)
+    #[clap(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["destination_password", "destination_password_stdin"]
+    )]
+    pub destination_password_file: Option<PathBuf>,
+    /// Read the destination vault password from standard input (one trailing line ending is removed)
+    #[clap(
+        long,
+        conflicts_with_all = [
+            "destination_password",
+            "destination_password_file",
+            "password_stdin"
+        ]
+    )]
+    pub destination_password_stdin: bool,
+}
+
 const QUIET_LONG_HELP: &str = "Plain output, intended for scripts and pipelines: no countdown bar and no \"Press any key to exit\" prompt.
 
 With a single ALIAS match, prints only the code on one line:
@@ -185,5 +213,7 @@ pub enum Commands {
         input: PathBuf,
         #[clap(flatten)]
         password: PasswordArgs,
+        #[clap(flatten)]
+        destination_password: DestinationPasswordArgs,
     },
 }

@@ -1,6 +1,6 @@
 //! Vault key unlocking, password resolution, and v2 -> v3 migration.
 
-use crate::args::PasswordArgs;
+use crate::args::{DestinationPasswordArgs, PasswordArgs};
 use crate::crypto;
 use crate::file;
 use crate::input;
@@ -37,6 +37,26 @@ fn resolve_with_prompt(password: &PasswordArgs, prompt: &str) -> Result<Password
 
 pub(crate) fn resolve_password(password: &PasswordArgs) -> Result<Password, String> {
     resolve_with_prompt(password, "Enter password: ")
+}
+
+pub(crate) fn resolve_import_password(password: &PasswordArgs) -> Result<Password, String> {
+    resolve_with_prompt(password, "Enter password for the imported vault: ")
+}
+
+pub(crate) fn resolve_destination_password(
+    password: &DestinationPasswordArgs,
+    fallback: &Password,
+) -> Result<Password, String> {
+    if let Some(password) = &password.destination_password {
+        return Ok(Zeroizing::new(password.clone()));
+    }
+    if let Some(path) = &password.destination_password_file {
+        return input::read_password_file(path);
+    }
+    if password.destination_password_stdin {
+        return input::read_password_stdin();
+    }
+    Ok(Zeroizing::new(fallback.as_str().to_string()))
 }
 
 fn resolve_vault_password(password: &Option<Password>) -> Result<Password, String> {

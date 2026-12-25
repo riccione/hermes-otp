@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 fn default_digits() -> u8 {
     6
@@ -34,7 +35,7 @@ impl OtpType {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Record {
     pub alias: String,
-    pub secret: String,
+    pub secret: Zeroizing<String>,
     pub is_unencrypted: bool,
     pub algorithm: String,
     #[serde(default = "default_digits")]
@@ -67,7 +68,7 @@ impl Record {
 
         Self {
             alias,
-            secret,
+            secret: Zeroizing::new(secret),
             is_unencrypted,
             algorithm,
             digits,
@@ -83,5 +84,29 @@ impl Record {
         self.otp_type = otp_type;
         self.counter = counter;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_secret_is_zeroizing_and_round_trips_as_a_json_string() {
+        let record = Record::new(
+            "github".to_string(),
+            "v3$ciphertext".to_string(),
+            false,
+            "sha1".to_string(),
+            6,
+            30,
+        );
+        let _: &Zeroizing<String> = &record.secret;
+
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(json.contains("\"secret\":\"v3$ciphertext\""), "{json}");
+
+        let decoded: Record = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.secret.as_str(), "v3$ciphertext");
     }
 }

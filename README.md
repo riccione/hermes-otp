@@ -262,9 +262,14 @@ We believe in being honest about cryptography.
 - **Safe secret intake:** password and `--code-stdin` reads are bounded and
   rejected on invalid UTF-8 or oversized input; `--code-stdin` keeps OTP
   secrets and `otpauth://` URIs out of argv and shell history.
-- **Memory wiping:** vault keys and Argon2-derived key material are zeroized
-  when dropped (including the XChaCha20 cipher state), and resolved password
-  and stdin-secret buffers are wiped after each command.
+- **Memory wiping (best effort):** vault keys, Argon2-derived key material, and
+  app-owned secret buffers are zeroized when dropped. This includes resolved
+  passwords, stdin/file secrets, decrypted/plaintext record secrets, normalized
+  Base32 secrets, and URI/batch/import buffers. Copies outside app control —
+  shell history and argv, environment variables, swap/core dumps, and
+  third-party parser/crypto internals — cannot be guaranteed to be wiped.
+  Prefer `--password-file`, `--password-stdin`, and `--code-stdin` when this
+  matters.
 
 ### Concurrency
 

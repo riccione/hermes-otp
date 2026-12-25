@@ -5,6 +5,7 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 const FILE_CODEX: &str = "codex";
 const PROJECT: &str = "hermes-otp";
@@ -184,7 +185,7 @@ fn lock_path(codex_path: &Path) -> PathBuf {
 }
 
 pub fn read_codex(path: &Path) -> Result<Codex, String> {
-    let content = std::fs::read_to_string(path).map_err(|_| "Codex not found.")?;
+    let content = Zeroizing::new(std::fs::read_to_string(path).map_err(|_| "Codex not found.")?);
 
     if content.trim().is_empty() {
         return Ok(Codex::default());

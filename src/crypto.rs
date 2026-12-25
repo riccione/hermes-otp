@@ -133,7 +133,7 @@ pub fn encrypt_v2(secret: &str, password: &str) -> Result<String, CryptoError> {
 
 /// Decrypts a v2 payload, returning `AuthenticationFailed` if the data was
 /// tampered with or the password is wrong.
-pub fn decrypt_v2(payload: &str, password: &str) -> Result<String, CryptoError> {
+pub fn decrypt_v2(payload: &str, password: &str) -> Result<Zeroizing<String>, CryptoError> {
     let rest = payload
         .strip_prefix(V2_PREFIX)
         .ok_or(CryptoError::InvalidFormat)?;
@@ -159,11 +159,14 @@ pub fn decrypt_v2(payload: &str, password: &str) -> Result<String, CryptoError> 
     let cipher = XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| CryptoError::Kdf)?;
     let nonce = XNonce::from(nonce_array);
 
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext.as_ref())
-        .map_err(|_| CryptoError::AuthenticationFailed)?;
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(&nonce, ciphertext.as_ref())
+            .map_err(|_| CryptoError::AuthenticationFailed)?,
+    );
 
-    String::from_utf8(plaintext).map_err(|_| CryptoError::InvalidUtf8)
+    let text = std::str::from_utf8(&plaintext).map_err(|_| CryptoError::InvalidUtf8)?;
+    Ok(Zeroizing::new(text.to_owned()))
 }
 
 fn seal(
@@ -278,7 +281,11 @@ pub fn encrypt_record(secret: &str, key: &VaultKey, alias: &str) -> Result<Strin
 
 /// Decrypts a record with the vault key; the same `alias` used to encrypt it is
 /// required as associated data.
-pub fn decrypt_record(payload: &str, key: &VaultKey, alias: &str) -> Result<String, CryptoError> {
+pub fn decrypt_record(
+    payload: &str,
+    key: &VaultKey,
+    alias: &str,
+) -> Result<Zeroizing<String>, CryptoError> {
     let rest = payload
         .strip_prefix(V3_PREFIX)
         .ok_or(CryptoError::InvalidFormat)?;
@@ -291,8 +298,10 @@ pub fn decrypt_record(payload: &str, key: &VaultKey, alias: &str) -> Result<Stri
     let nonce = STANDARD.decode(parts[0]).map_err(|_| CryptoError::Base64)?;
     let ciphertext = STANDARD.decode(parts[1]).map_err(|_| CryptoError::Base64)?;
 
-    let plaintext = open(key.as_ref(), &nonce, &ciphertext, alias.as_bytes())?;
-    String::from_utf8(plaintext).map_err(|_| CryptoError::InvalidUtf8)
+    let plaintext = Zeroizing::new(open(key.as_ref(), &nonce, &ciphertext, alias.as_bytes())?);
+
+    let text = std::str::from_utf8(&plaintext).map_err(|_| CryptoError::InvalidUtf8)?;
+    Ok(Zeroizing::new(text.to_owned()))
 }
 
 #[cfg(test)]
@@ -307,7 +316,7 @@ mod tests {
         let payload = encrypt_v2(SECRET, PASSWORD).unwrap();
 
         assert!(is_v2(&payload));
-        assert_eq!(decrypt_v2(&payload, PASSWORD).unwrap(), SECRET);
+        assert_eq!(decrypt_v2(&payload, PASSWORD).unwrap().as_str(), SECRET);
     }
 
     #[test]
@@ -353,7 +362,7 @@ mod tests {
     fn v2_password_is_not_trimmed() {
         let payload = encrypt_v2(SECRET, "  spaced  ").unwrap();
 
-        assert_eq!(decrypt_v2(&payload, "  spaced  ").unwrap(), SECRET);
+        assert_eq!(decrypt_v2(&payload, "  spaced  ").unwrap().as_str(), SECRET);
         assert!(matches!(
             decrypt_v2(&payload, "spaced"),
             Err(CryptoError::AuthenticationFailed)
@@ -394,7 +403,10 @@ mod tests {
         let key = generate_vault_key().unwrap();
         let payload = encrypt_record(SECRET, &key, "github").unwrap();
 
-        assert_eq!(decrypt_record(&payload, &key, "github").unwrap(), SECRET);
+        assert_eq!(
+            decrypt_record(&payload, &key, "github").unwrap().as_str(),
+            SECRET
+        );
     }
 
     #[test]

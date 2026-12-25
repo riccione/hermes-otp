@@ -9,6 +9,7 @@ use crate::ui::Table;
 use crate::vault::{self, KeyMode};
 use nucleo_matcher::{Config, Utf32Str};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /// ASCII case-insensitive substring search without allocating.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
@@ -155,7 +156,7 @@ pub fn ls(
 
     // Decrypt each matched record exactly once. This keeps decryption out of
     // the render and live-redraw paths.
-    let mut plaintext: Vec<Option<String>> = Vec::with_capacity(matched.len());
+    let mut plaintext: Vec<Option<Zeroizing<String>>> = Vec::with_capacity(matched.len());
     let mut decrypt_errors: Vec<Option<String>> = Vec::with_capacity(matched.len());
 
     for &index in &matched {
@@ -197,7 +198,7 @@ pub fn ls(
         .map(|(position, &index)| {
             Row::new(
                 &codex.records[index],
-                plaintext[position].as_deref(),
+                plaintext[position].as_ref().map(|secret| secret.as_str()),
                 decrypt_errors[position].as_deref(),
             )
         })

@@ -81,7 +81,8 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
                 || counter.is_some();
 
             if let Some(uri) = otpauth_uri {
-                cmd::add_from_otpauth(&codex_path, &uri, &password)?;
+                let uri = zeroize::Zeroizing::new(uri);
+                cmd::add_from_otpauth(&codex_path, uri.as_str(), &password)?;
             } else if let Some(file_path) = import_file {
                 cmd::add_batch(&codex_path, &file_path, &password)?;
             } else {

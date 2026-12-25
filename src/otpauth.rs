@@ -1,15 +1,15 @@
 use crate::models::OtpType;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone)]
 pub struct ParsedUri {
     pub alias: String,
-    pub secret: String,
+    pub secret: Zeroizing<String>,
     pub algorithm: String,
     pub digits: u8,
     pub period: u32,
@@ -36,27 +36,41 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
         .map(|cow| cow.into_owned())
         .unwrap_or_else(|_| raw_label.to_string());
 
-    let query_params: HashMap<String, String> = parsed_url.query_pairs().into_owned().collect();
+    let mut raw_secret: Option<Zeroizing<String>> = None;
+    let mut issuer: Option<String> = None;
+    let mut algorithm: Option<String> = None;
+    let mut digits: Option<String> = None;
+    let mut period: Option<String> = None;
+    let mut counter: Option<String> = None;
 
-    let secret = query_params
-        .get("secret")
-        .ok_or("Missing mandatory 'secret' parameter in URI")?;
-    let secret = crate::otp::normalize_secret(secret)?;
+    for (key, value) in parsed_url.query_pairs() {
+        match key.as_ref() {
+            "secret" => raw_secret = Some(Zeroizing::new(value.into_owned())),
+            "issuer" => issuer = Some(value.into_owned()),
+            "algorithm" => algorithm = Some(value.into_owned()),
+            "digits" => digits = Some(value.into_owned()),
+            "period" => period = Some(value.into_owned()),
+            "counter" => counter = Some(value.into_owned()),
+            _ => {}
+        }
+    }
 
-    let issuer = query_params.get("issuer");
-    let alias = match issuer {
+    let raw_secret = raw_secret.ok_or("Missing mandatory 'secret' parameter in URI")?;
+    let secret = crate::otp::normalize_secret(raw_secret.as_str())?;
+    drop(raw_secret);
+
+    let alias = match issuer.as_deref() {
         Some(iss) if !decoded_label.contains(iss) => format!("{iss}:{decoded_label}"),
         _ => decoded_label,
     };
 
-    let algorithm = query_params
-        .get("algorithm")
+    let algorithm = algorithm
         .map(|raw| raw.to_lowercase())
         .unwrap_or_else(|| "sha1".to_string());
 
     // Absent parameters fall back to the defaults; present but unparseable
     // ones are rejected with the same wording as the shared validator.
-    let digits = match query_params.get("digits") {
+    let digits = match digits {
         None => 6,
         Some(raw) => raw.parse::<u8>().map_err(|_| {
             format!(
@@ -68,7 +82,7 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
 
     let (period, counter) = match otp_type {
         OtpType::Totp => {
-            let period = match query_params.get("period") {
+            let period = match period {
                 None => 30,
                 Some(raw) => raw.parse::<u32>().map_err(|_| {
                     format!(
@@ -81,9 +95,7 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
         }
         OtpType::Hotp => {
             // HOTP has no time step; a period in the URI is ignored.
-            let raw = query_params
-                .get("counter")
-                .ok_or("Missing mandatory 'counter' parameter in HOTP URI")?;
+            let raw = counter.ok_or("Missing mandatory 'counter' parameter in HOTP URI")?;
             let counter = raw
                 .parse::<u64>()
                 .map_err(|_| format!("Invalid HOTP counter '{raw}'."))?;
@@ -115,21 +127,26 @@ pub fn parse(uri: &str) -> Result<ParsedUri, String> {
 
 pub fn parse_batch<P: AsRef<Path>>(path: P) -> Result<Vec<ParsedUri>, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open batch file: {e}"))?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut line = Zeroizing::new(String::new());
+    let mut parsed = Vec::new();
 
-    reader
-        .lines()
-        .map(|line_res| line_res.map_err(|e| format!("File read error: {e}")))
-        .map(|line_res| line_res.map(|s| s.trim().to_string()))
-        .filter(|line_res| match line_res {
-            Ok(s) => !s.is_empty(),
-            Err(_) => true,
-        })
-        .map(|line_res| {
-            let line = line_res?;
-            parse(&line)
-        })
-        .collect::<Result<Vec<ParsedUri>, String>>()
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("File read error: {e}"))?;
+        if read == 0 {
+            return Ok(parsed);
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        parsed.push(parse(trimmed)?);
+    }
 }
 
 #[cfg(test)]
@@ -145,7 +162,7 @@ mod tests {
         assert!(res.is_ok());
         let parsed = res.unwrap();
         assert_eq!(parsed.alias, "GitHub:alice@gmail.com");
-        assert_eq!(parsed.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(parsed.secret.as_str(), "JBSWY3DPEHPK3PXP");
         assert_eq!(parsed.algorithm, "sha1");
         assert_eq!(parsed.digits, 6);
         assert_eq!(parsed.period, 30);
@@ -293,7 +310,7 @@ mod tests {
     #[test]
     fn test_normalizes_lowercase_secret() {
         let uri = "otpauth://totp/App:user?secret=jbswy3dpehpk3pxp";
-        assert_eq!(parse(uri).unwrap().secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(parse(uri).unwrap().secret.as_str(), "JBSWY3DPEHPK3PXP");
     }
 
     #[test]

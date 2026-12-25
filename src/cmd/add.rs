@@ -11,7 +11,6 @@ use crate::output;
 use crate::vault::{self, KeyMode};
 use std::collections::HashSet;
 use std::path::Path;
-use zeroize::Zeroizing;
 
 /* Validate code - check if it is a valid base32
 * Here I beleive it is necessary to add some explanation for base32 and TOTP.
@@ -54,7 +53,7 @@ pub fn add(
     counter: u64,
     password: &PasswordArgs,
 ) -> Result<(), AppError> {
-    let clean_code = Zeroizing::new(otp::normalize_secret(code)?);
+    let clean_code = otp::normalize_secret(code)?;
 
     // reject parameters the generator could not honor
     if otp_type.is_hotp() {
@@ -144,9 +143,8 @@ pub fn add_from_otpauth(path: &Path, uri: &str, password: &PasswordArgs) -> Resu
 
     let key = vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
         .ok_or("No vault key available.")?;
-    let plaintext = Zeroizing::new(parsed.secret);
     let secret =
-        crypto::encrypt_record(plaintext.as_str(), &key, &alias).map_err(|e| e.to_string())?;
+        crypto::encrypt_record(parsed.secret.as_str(), &key, &alias).map_err(|e| e.to_string())?;
 
     codex.records.push(Record {
         alias: alias.clone(),
@@ -213,7 +211,7 @@ pub fn add_batch(path: &Path, file_path: &str, password: &PasswordArgs) -> Resul
         .ok_or("No vault key available.")?;
 
     for parsed in parsed_records {
-        let secret = crypto::encrypt_record(&parsed.secret, &key, &parsed.alias)
+        let secret = crypto::encrypt_record(parsed.secret.as_str(), &key, &parsed.alias)
             .map_err(|e| e.to_string())?;
 
         codex.records.push(Record {

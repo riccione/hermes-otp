@@ -2,6 +2,7 @@ use data_encoding::BASE32_NOPAD;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use totp_lite::{Sha1, Sha256, Sha512, totp_custom};
+use zeroize::Zeroizing;
 
 /// Digit counts accepted by the RFC 4226 / 6238 implementations in the wild.
 const MIN_DIGITS: u32 = 6;
@@ -57,8 +58,9 @@ pub fn get_remaining_seconds(period: u64) -> u64 {
 }
 
 /// Normalizes a Base32 secret for storage: uppercase, unpadded, and valid.
-pub fn normalize_secret(code: &str) -> Result<String, String> {
-    let clean = code.to_uppercase().replace('=', "");
+pub fn normalize_secret(code: &str) -> Result<Zeroizing<String>, String> {
+    let mut clean = Zeroizing::new(code.to_uppercase());
+    clean.retain(|c| c != '=');
 
     if clean.is_empty() {
         return Err("Invalid Base32 code: secret is empty".to_string());
@@ -163,18 +165,30 @@ fn generate_hotp_at(
         return Err(OtpError::InvalidDigits);
     }
 
-    let decoded = BASE32_NOPAD
-        .decode(secret.as_bytes())
-        .map_err(|_| OtpError::InvalidBase32)?;
+    let decoded = Zeroizing::new(
+        BASE32_NOPAD
+            .decode(secret.as_bytes())
+            .map_err(|_| OtpError::InvalidBase32)?,
+    );
 
     // A period of one makes `totp_custom` hash the counter verbatim, which is
     // exactly the RFC 4226 moving factor.
     if algorithm.eq_ignore_ascii_case("sha1") {
-        Ok(totp_custom::<Sha1>(1, digits, &decoded, counter))
+        Ok(totp_custom::<Sha1>(1, digits, decoded.as_slice(), counter))
     } else if algorithm.eq_ignore_ascii_case("sha256") {
-        Ok(totp_custom::<Sha256>(1, digits, &decoded, counter))
+        Ok(totp_custom::<Sha256>(
+            1,
+            digits,
+            decoded.as_slice(),
+            counter,
+        ))
     } else if algorithm.eq_ignore_ascii_case("sha512") {
-        Ok(totp_custom::<Sha512>(1, digits, &decoded, counter))
+        Ok(totp_custom::<Sha512>(
+            1,
+            digits,
+            decoded.as_slice(),
+            counter,
+        ))
     } else {
         Err(OtpError::UnsupportedAlgorithm)
     }
@@ -373,10 +387,10 @@ mod tests {
     #[test]
     fn normalize_secret_uppercases_and_strips_padding() {
         assert_eq!(
-            normalize_secret("jbswy3dpehpk3pxp").unwrap(),
+            normalize_secret("jbswy3dpehpk3pxp").unwrap().as_str(),
             "JBSWY3DPEHPK3PXP"
         );
-        assert_eq!(normalize_secret("JBSWY3DP=").unwrap(), "JBSWY3DP");
+        assert_eq!(normalize_secret("JBSWY3DP=").unwrap().as_str(), "JBSWY3DP");
     }
 
     #[test]

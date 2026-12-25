@@ -182,8 +182,9 @@ pub fn import(
                     .map_err(|_| {
                         format!("Could not decrypt imported record '{}'.", record.alias)
                     })?;
-                record.secret = crypto::encrypt_record(&plaintext, &destination_key, &record.alias)
-                    .map_err(|e| e.to_string())?;
+                record.secret =
+                    crypto::encrypt_record(plaintext.as_str(), &destination_key, &record.alias)
+                        .map_err(|e| e.to_string())?;
             }
             converted.push(record);
         }

@@ -128,7 +128,7 @@ pub(crate) fn unlock(
     for (index, secret) in plaintext {
         let alias = codex.records[index].alias.clone();
         codex.records[index].secret =
-            crypto::encrypt_record(&secret, &key, &alias).map_err(|e| e.to_string())?;
+            crypto::encrypt_record(secret.as_str(), &key, &alias).map_err(|e| e.to_string())?;
     }
 
     codex.vault = Some(crypto::wrap_vault_key(pass.as_str(), &key).map_err(|e| e.to_string())?);
@@ -177,14 +177,13 @@ pub(crate) fn rotate_key(
             ));
         }
 
-        let plaintext = Zeroizing::new(
+        let plaintext =
             crypto::decrypt_record(&record.secret, old_key, &record.alias).map_err(|e| {
                 format!(
                     "Could not decrypt record '{}': {e}. Nothing was changed.",
                     record.alias
                 )
-            })?,
-        );
+            })?;
         let secret =
             crypto::encrypt_record(plaintext.as_str(), &new_key, &record.alias).map_err(|e| {
                 format!(

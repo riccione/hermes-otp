@@ -67,7 +67,7 @@ pub fn hotp(
         let key = vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
             .ok_or("No vault key available.")?;
         match crypto::decrypt_record(&stored, &key, &record_alias) {
-            Ok(secret) => Zeroizing::new(secret),
+            Ok(secret) => secret,
             Err(crypto::CryptoError::Legacy) => {
                 return Err(crypto::CryptoError::Legacy.to_string().into());
             }

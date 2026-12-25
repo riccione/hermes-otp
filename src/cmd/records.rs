@@ -8,7 +8,6 @@ use crate::otp;
 use crate::output;
 use crate::vault::{self, KeyMode};
 use std::path::Path;
-use zeroize::Zeroizing;
 
 pub fn update_code(
     path: &Path,
@@ -70,7 +69,6 @@ pub fn update_code(
             None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
                 .ok_or("No vault key available.")?,
         };
-        let clean_code = Zeroizing::new(clean_code);
         let secret =
             crypto::encrypt_record(clean_code.as_str(), &key, alias).map_err(|e| e.to_string())?;
 
@@ -139,8 +137,8 @@ pub fn rename(
         )
         .map_err(|_| "Incorrect password. Nothing was changed.".to_string())?;
 
-        codex.records[index].secret =
-            crypto::encrypt_record(&plaintext, &key, new_alias).map_err(|e| e.to_string())?;
+        codex.records[index].secret = crypto::encrypt_record(plaintext.as_str(), &key, new_alias)
+            .map_err(|e| e.to_string())?;
     }
 
     codex.records[index].alias = new_alias.to_string();

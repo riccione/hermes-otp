@@ -217,8 +217,12 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             cmd::export(&codex_path, &output)?;
         }
 
-        Commands::Import { input, password } => {
-            cmd::import(&codex_path, &input, &password)?;
+        Commands::Import {
+            input,
+            password,
+            destination_password,
+        } => {
+            cmd::import(&codex_path, &input, &password, &destination_password)?;
         }
     }
     Ok(())

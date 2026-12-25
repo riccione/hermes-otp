@@ -581,3 +581,324 @@ fn import_rejects_legacy_and_disguised_ciphertext_in_array()
 
     Ok(())
 }
+
+fn file_with(contents: &str) -> Result<NamedTempFile, Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    std::fs::write(file.path(), contents)?;
+    Ok(file)
+}
+
+fn exported_envelope(
+    alias: &str,
+    password: &str,
+) -> Result<NamedTempFile, Box<dyn std::error::Error>> {
+    let source = NamedTempFile::new()?;
+    let export = NamedTempFile::new()?;
+
+    hermes(source.path())
+        .arg("add")
+        .args([alias, "-c", CODE, "--password", password])
+        .assert()
+        .success();
+    hermes(source.path())
+        .arg("export")
+        .arg("-o")
+        .arg(export.path())
+        .assert()
+        .success();
+
+    Ok(export)
+}
+
+#[test]
+fn import_accepts_a_different_destination_password() -> Result<(), Box<dyn std::error::Error>> {
+    let envelope = exported_envelope("from-source", "old-pass")?;
+    let destination = NamedTempFile::new()?;
+
+    hermes(destination.path())
+        .arg("add")
+        .args(["existing", "-c", CODE, "--password", "new-pass"])
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args([
+            "--password",
+            "old-pass",
+            "--destination-password",
+            "new-pass",
+        ])
+        .assert()
+        .success();
+
+    for alias in ["existing", "from-source"] {
+        hermes(destination.path())
+            .arg("ls")
+            .args([alias, "-q", "--password", "new-pass"])
+            .assert()
+            .success()
+            .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    }
+
+    hermes(destination.path())
+        .arg("ls")
+        .args(["from-source", "-q", "--password", "old-pass"])
+        .assert()
+        .failure()
+        .code(1);
+
+    Ok(())
+}
+
+#[test]
+fn import_creates_a_new_vault_with_the_destination_password()
+-> Result<(), Box<dyn std::error::Error>> {
+    let envelope = exported_envelope("restored", "old-pass")?;
+    let destination = NamedTempFile::new()?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args([
+            "--password",
+            "old-pass",
+            "--destination-password",
+            "new-pass",
+        ])
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("ls")
+        .args(["restored", "-q", "--password", "new-pass"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    hermes(destination.path())
+        .arg("ls")
+        .args(["restored", "-q", "--password", "old-pass"])
+        .assert()
+        .failure()
+        .code(1);
+
+    Ok(())
+}
+
+#[test]
+fn import_reads_distinct_passwords_from_files_and_stdin() -> Result<(), Box<dyn std::error::Error>>
+{
+    let envelope = exported_envelope("restored", "old-pass")?;
+    let old_file = file_with("old-pass\n")?;
+    let new_file = file_with("new-pass\n")?;
+
+    let destination_files = NamedTempFile::new()?;
+    hermes(destination_files.path())
+        .arg("import")
+        .arg(envelope.path())
+        .arg("--password-file")
+        .arg(old_file.path())
+        .arg("--destination-password-file")
+        .arg(new_file.path())
+        .assert()
+        .success();
+
+    let destination_source_stdin = NamedTempFile::new()?;
+    hermes(destination_source_stdin.path())
+        .arg("import")
+        .arg(envelope.path())
+        .arg("--password-stdin")
+        .arg("--destination-password-file")
+        .arg(new_file.path())
+        .write_stdin("old-pass\n")
+        .assert()
+        .success();
+
+    let destination_dest_stdin = NamedTempFile::new()?;
+    hermes(destination_dest_stdin.path())
+        .arg("import")
+        .arg(envelope.path())
+        .arg("--password-file")
+        .arg(old_file.path())
+        .arg("--destination-password-stdin")
+        .write_stdin("new-pass\n")
+        .assert()
+        .success();
+
+    for destination in [
+        &destination_files,
+        &destination_source_stdin,
+        &destination_dest_stdin,
+    ] {
+        hermes(destination.path())
+            .arg("ls")
+            .args(["restored", "-q", "--password", "new-pass"])
+            .assert()
+            .success();
+    }
+
+    Ok(())
+}
+
+#[test]
+fn import_reuses_the_source_password_when_destination_is_omitted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let envelope = exported_envelope("from-source", PASSWORD)?;
+    let destination = NamedTempFile::new()?;
+
+    hermes(destination.path())
+        .arg("add")
+        .args(["existing", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args(["--password", PASSWORD])
+        .assert()
+        .success();
+
+    for alias in ["existing", "from-source"] {
+        hermes(destination.path())
+            .arg("ls")
+            .args([alias, "-q", "--password", PASSWORD])
+            .assert()
+            .success();
+    }
+
+    Ok(())
+}
+
+#[test]
+fn import_destination_password_failures_leave_vault_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let envelope = exported_envelope("restored", "old-pass")?;
+    let destination = NamedTempFile::new()?;
+
+    hermes(destination.path())
+        .arg("add")
+        .args(["existing", "-c", CODE, "--password", "new-pass"])
+        .assert()
+        .success();
+    let before = std::fs::read(destination.path())?;
+    let _ = std::fs::remove_file(destination.path().with_extension("bak"));
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args([
+            "--password",
+            "old-pass",
+            "--destination-password",
+            "wrong-destination",
+        ])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password for the destination vault. Nothing was changed.",
+        ));
+    assert_eq!(std::fs::read(destination.path())?, before);
+    assert!(!destination.path().with_extension("bak").exists());
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args([
+            "--password",
+            "wrong-source",
+            "--destination-password",
+            "new-pass",
+        ])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password for the imported vault.",
+        ));
+    assert_eq!(std::fs::read(destination.path())?, before);
+    assert!(!destination.path().with_extension("bak").exists());
+
+    // Fallback destination password is the source password, so a mismatched
+    // destination still reports a destination-specific error.
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args(["--password", "old-pass"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password for the destination vault. Nothing was changed.",
+        ));
+    assert_eq!(std::fs::read(destination.path())?, before);
+
+    // A corrupt source ciphertext fails before touching the destination.
+    let content = std::fs::read_to_string(envelope.path())?;
+    let mut json: serde_json::Value = serde_json::from_str(&content)?;
+    let secret = json["records"][0]["secret"].as_str().unwrap().to_string();
+    let mut tampered = secret;
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    json["records"][0]["secret"] = serde_json::Value::String(tampered);
+    std::fs::write(envelope.path(), serde_json::to_string_pretty(&json)?)?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .args([
+            "--password",
+            "old-pass",
+            "--destination-password",
+            "new-pass",
+        ])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Could not decrypt imported record 'restored'.",
+        ));
+    assert_eq!(std::fs::read(destination.path())?, before);
+    assert!(!destination.path().with_extension("bak").exists());
+
+    Ok(())
+}
+
+#[test]
+fn import_destination_password_flags_conflict() -> Result<(), Box<dyn std::error::Error>> {
+    let codex = NamedTempFile::new()?;
+    let password_file = file_with("pass\n")?;
+
+    for args in [
+        vec![
+            "--destination-password".to_string(),
+            "one".to_string(),
+            "--destination-password-file".to_string(),
+            password_file.path().display().to_string(),
+        ],
+        vec![
+            "--destination-password".to_string(),
+            "one".to_string(),
+            "--destination-password-stdin".to_string(),
+        ],
+        vec![
+            "--destination-password-file".to_string(),
+            password_file.path().display().to_string(),
+            "--destination-password-stdin".to_string(),
+        ],
+        vec![
+            "--password-stdin".to_string(),
+            "--destination-password-stdin".to_string(),
+        ],
+    ] {
+        let mut command = hermes(codex.path());
+        command.args(["import", "backup.json"]);
+        command.args(args);
+        command.assert().failure().code(2);
+    }
+
+    Ok(())
+}

@@ -1,6 +1,6 @@
 //! Export and import of codex JSON.
 
-use crate::args::PasswordArgs;
+use crate::args::{DestinationPasswordArgs, PasswordArgs};
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
@@ -67,6 +67,7 @@ pub fn import(
     codex_path: &Path,
     input_path: &Path,
     password: &PasswordArgs,
+    destination_password: &DestinationPasswordArgs,
 ) -> Result<(), AppError> {
     let content = Zeroizing::new(
         std::fs::read_to_string(input_path)
@@ -121,10 +122,30 @@ pub fn import(
         return Err("No records found in import file.".into());
     }
 
-    // Resolve the import password before taking the lock so an interactive
-    // prompt cannot block other processes.
-    let import_pass = if source_vault.is_some() {
-        Some(vault::resolve_password(password)?)
+    // Resolve both passwords and decrypt every imported record before taking
+    // the destination lock so bad credentials or corrupt input cannot block or
+    // modify the destination.
+    let envelope = if let Some(source_vault) = source_vault {
+        let source_pass = vault::resolve_import_password(password)?;
+        let destination_pass =
+            vault::resolve_destination_password(destination_password, &source_pass)?;
+        let source_key = crypto::unwrap_vault_key(source_vault.as_str(), source_pass.as_str())
+            .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
+
+        let mut plaintexts = Vec::with_capacity(imported.len());
+        for record in &imported {
+            if record.is_unencrypted {
+                plaintexts.push(None);
+            } else {
+                let plaintext = crypto::decrypt_record(&record.secret, &source_key, &record.alias)
+                    .map_err(|_| {
+                        format!("Could not decrypt imported record '{}'.", record.alias)
+                    })?;
+                plaintexts.push(Some(plaintext));
+            }
+        }
+
+        Some((destination_pass, plaintexts))
     } else {
         None
     };
@@ -175,26 +196,26 @@ pub fn import(
 
     // A vault envelope carries records encrypted with its own key, so they
     // have to be re-encrypted under the destination vault key.
-    let imported = if let Some(source_vault) = source_vault {
-        let pass = import_pass.ok_or("Missing password for the imported vault.")?;
-        let source_key = crypto::unwrap_vault_key(source_vault.as_str(), pass.as_str())
-            .map_err(|_| "Incorrect password for the imported vault.".to_string())?;
+    let imported = if let Some((destination_pass, plaintexts)) = envelope {
         let destination_key = vault::unlock(
             codex_path,
             &mut codex,
-            &Some(pass),
+            &Some(destination_pass),
             KeyMode::CreateIfMissing,
             false,
-        )?
+        )
+        .map_err(|e| {
+            if e == "Incorrect password. Nothing was changed." {
+                "Incorrect password for the destination vault. Nothing was changed.".to_string()
+            } else {
+                e
+            }
+        })?
         .ok_or("No vault key available.")?;
 
         let mut converted = Vec::with_capacity(imported.len());
-        for mut record in imported {
-            if !record.is_unencrypted {
-                let plaintext = crypto::decrypt_record(&record.secret, &source_key, &record.alias)
-                    .map_err(|_| {
-                        format!("Could not decrypt imported record '{}'.", record.alias)
-                    })?;
+        for (mut record, plaintext) in imported.into_iter().zip(plaintexts) {
+            if let Some(plaintext) = plaintext {
                 record.secret = Zeroizing::new(
                     crypto::encrypt_record(plaintext.as_str(), &destination_key, &record.alias)
                         .map_err(|e| e.to_string())?,

@@ -342,7 +342,7 @@ significant.
 | `config` | Show the codex path. |
 | `completions <SHELL>` | Print a completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`). |
 | `export -o <FILE>` | Export records (v3/v4 vaults include the wrapped key). |
-| `import <FILE>` | Import records; `--password` for vault envelopes. |
+| `import <FILE>` | Import records; `--password*` for source vault envelopes, `--destination-password*` for a different destination vault password. |
 
 ### Flags
 
@@ -359,6 +359,9 @@ significant.
 | `--password` | Password on the command line (leaks into shell history). |
 | `--password-file <FILE>` | Read the password from a file. |
 | `--password-stdin` | Read the password from stdin. |
+| `--destination-password` | Destination vault password for `import` (leaks into shell history). |
+| `--destination-password-file <FILE>` | Read the destination vault password for `import` from a file. |
+| `--destination-password-stdin` | Read the destination vault password for `import` from stdin. |
 | `--new-password` | New master password for `passwd` (leaks into shell history). |
 | `--new-password-file <FILE>` | Read the new master password for `passwd` from a file. |
 | `-q, --quiet` | Plain output for scripts: no countdown bar or prompt. |
@@ -379,6 +382,10 @@ readable and exportable, and `import` still accepts them.
 `--path` overrides `HERMES_OTP_PATH`; both override the default
 `~/.config/hermes-otp/codex`. Explicit password flags override
 `HERMES_OTP_PASSWORD`, and the password sources are mutually exclusive.
+For `import`, `--password*` supplies the imported envelope password and
+`--destination-password*` supplies the destination vault password; if no
+destination flags are given, the source password is reused for backward
+compatibility.
 
 ### Copy a code to the clipboard
 
@@ -407,6 +414,11 @@ hermes-otp add --import uris.txt
 # JSON backup and restore
 hermes-otp export -o backup.json
 hermes-otp import backup.json --password "$MASTER"
+
+# Restore an old backup into a vault with a different master password
+hermes-otp import backup.json \
+  --password-file /run/secrets/old-vault \
+  --destination-password-file /run/secrets/new-vault
 ```
 
 A plaintext-only vault exports as an array of records. An encrypted vault
@@ -435,10 +447,13 @@ record is present:
 ```
 
 `type` defaults to `totp` and `counter` to `0` when reading older exports.
-Importing an envelope unwraps both the source and destination vaults with the
-same master password, then re-encrypts every imported record under the
-destination key. Array imports accept plaintext records only; encrypted records
-are rejected and must be imported as a vault envelope.
+Importing an envelope unwraps the source vault with `--password*`, unlocks or
+creates the destination vault with `--destination-password*`, then re-encrypts
+every encrypted imported record under the destination key. If destination
+flags are omitted, the source password is reused for backward compatibility.
+`--password-stdin` and `--destination-password-stdin` cannot be combined because
+both consume stdin. Array imports accept plaintext records only; encrypted
+records are rejected and must be imported as a vault envelope.
 
 ### Change the master password
 

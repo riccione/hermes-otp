@@ -10,6 +10,7 @@ use crate::vault::{self, KeyMode};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
     let codex = file::read_codex(codex_path)?;
@@ -182,9 +183,10 @@ pub fn import(
                     .map_err(|_| {
                         format!("Could not decrypt imported record '{}'.", record.alias)
                     })?;
-                record.secret =
+                record.secret = Zeroizing::new(
                     crypto::encrypt_record(plaintext.as_str(), &destination_key, &record.alias)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| e.to_string())?,
+                );
             }
             converted.push(record);
         }

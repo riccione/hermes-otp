@@ -8,7 +8,6 @@ use crate::otp;
 use crate::output;
 use crate::vault::{self, KeyMode};
 use std::path::Path;
-use zeroize::Zeroizing;
 
 /// Best-effort pre-read: only encrypted records need a password. The locked
 /// read below remains authoritative.
@@ -62,11 +61,11 @@ pub fn hotp(
     let counter = codex.records[index].counter;
 
     let secret = if is_unencrypted {
-        Zeroizing::new(stored)
+        stored
     } else {
         let key = vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
             .ok_or("No vault key available.")?;
-        match crypto::decrypt_record(&stored, &key, &record_alias) {
+        match crypto::decrypt_record(stored.as_str(), &key, &record_alias) {
             Ok(secret) => secret,
             Err(crypto::CryptoError::Legacy) => {
                 return Err(crypto::CryptoError::Legacy.to_string().into());

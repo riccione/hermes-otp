@@ -169,7 +169,7 @@ pub fn ls(
         }
 
         if record.is_unencrypted {
-            plaintext.push(Some(Zeroizing::new(record.secret.clone())));
+            plaintext.push(Some(record.secret.clone()));
             decrypt_errors.push(None);
             continue;
         }

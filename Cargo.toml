@@ -61,7 +61,7 @@ console = "0.16"
 url = "2.5"
 urlencoding = "2.1"
 nucleo-matcher = "0.3"
-zeroize = { version = "1.9", features = ["derive"] }
+zeroize = { version = "1.9", features = ["derive", "serde"] }
 
 [dev-dependencies]
 assert_cmd = "2.2"

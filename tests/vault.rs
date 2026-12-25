@@ -49,6 +49,92 @@ fn v2_record(alias: &str, secret: &str, created_at: u64) -> serde_json::Value {
     })
 }
 
+/// Unwraps a v3 vault key header independently of the binary under test.
+fn v3_key(wrapper: &str, password: &str) -> [u8; 32] {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use chacha20poly1305::{
+        KeyInit, XChaCha20Poly1305, XNonce,
+        aead::{Aead, Payload},
+    };
+
+    let rest = wrapper.strip_prefix("v3w$").expect("v3w$ prefix");
+    let parts: Vec<&str> = rest.split('$').collect();
+    assert_eq!(parts.len(), 3);
+
+    let salt = STANDARD.decode(parts[0]).unwrap();
+    let nonce = STANDARD.decode(parts[1]).unwrap();
+    let ciphertext = STANDARD.decode(parts[2]).unwrap();
+
+    let params = Params::new(19_456, 2, 1, Some(32)).unwrap();
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut kek = [0u8; 32];
+    argon2
+        .hash_password_into(password.as_bytes(), &salt, &mut kek)
+        .unwrap();
+
+    let cipher = XChaCha20Poly1305::new_from_slice(&kek).unwrap();
+    let nonce: [u8; 24] = nonce.try_into().unwrap();
+    let plaintext = cipher
+        .decrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: &ciphertext,
+                aad: b"hermes-otp:v3:vault-key",
+            },
+        )
+        .unwrap();
+    plaintext.try_into().unwrap()
+}
+
+/// Decrypts a v3 record independently of the binary under test.
+fn v3_decrypt_record(secret: &str, key: &[u8; 32], alias: &str) -> Result<String, ()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use chacha20poly1305::{
+        KeyInit, XChaCha20Poly1305, XNonce,
+        aead::{Aead, Payload},
+    };
+
+    let rest = secret.strip_prefix("v3$").ok_or(())?;
+    let parts: Vec<&str> = rest.split('$').collect();
+    if parts.len() != 2 {
+        return Err(());
+    }
+    let nonce: [u8; 24] = STANDARD
+        .decode(parts[0])
+        .map_err(|_| ())?
+        .try_into()
+        .map_err(|_| ())?;
+    let ciphertext = STANDARD.decode(parts[1]).map_err(|_| ())?;
+
+    let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| ())?;
+    let plaintext = cipher
+        .decrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: &ciphertext,
+                aad: alias.as_bytes(),
+            },
+        )
+        .map_err(|_| ())?;
+    String::from_utf8(plaintext).map_err(|_| ())
+}
+
+fn vault_header_and_record(content: &str, alias: &str) -> (String, String) {
+    let header: serde_json::Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    let wrapper = header["vault"].as_str().unwrap().to_string();
+
+    let secret = content
+        .lines()
+        .skip(1)
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["alias"] == alias)
+        .and_then(|record| record["secret"].as_str().map(str::to_string))
+        .unwrap();
+
+    (wrapper, secret)
+}
+
 #[test]
 fn passwd_rotates_the_master_password() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
@@ -61,7 +147,7 @@ fn passwd_rotates_the_master_password() -> Result<(), Box<dyn std::error::Error>
         .success();
 
     let before = std::fs::read_to_string(path)?;
-    let record_line = before.lines().last().unwrap().to_string();
+    let (old_wrapper, old_secret) = vault_header_and_record(&before, "secure");
 
     // add() takes its own backup; drop it so we only observe passwd's
     let _ = std::fs::remove_file(path.with_extension("bak"));
@@ -88,9 +174,23 @@ fn passwd_rotates_the_master_password() -> Result<(), Box<dyn std::error::Error>
         .assert()
         .failure();
 
-    // only the wrapper changed; the record ciphertext is untouched
     let after = std::fs::read_to_string(path)?;
-    assert_eq!(after.lines().last().unwrap(), record_line);
+    let (new_wrapper, new_secret) = vault_header_and_record(&after, "secure");
+    assert_ne!(new_wrapper, old_wrapper, "vault key wrapper must change");
+    assert_ne!(new_secret, old_secret, "record must be re-encrypted");
+
+    // The old key cannot decrypt the new ciphertext, proving a fresh key was
+    // generated rather than merely re-wrapping the old one.
+    let old_key = v3_key(&old_wrapper, "old-pass");
+    assert!(
+        v3_decrypt_record(&new_secret, &old_key, "secure").is_err(),
+        "old vault key must not decrypt rotated records"
+    );
+    let new_key = v3_key(&new_wrapper, "new-pass");
+    assert_eq!(
+        v3_decrypt_record(&new_secret, &new_key, "secure").unwrap(),
+        CODE
+    );
 
     assert!(
         path.with_extension("bak").exists(),
@@ -280,6 +380,235 @@ fn v2_migration_aborts_on_mixed_passwords() -> Result<(), Box<dyn std::error::Er
         "a failed migration must not modify the codex"
     );
     assert!(!path.with_extension("pre-v3.bak").exists());
+
+    Ok(())
+}
+
+#[test]
+fn passwd_leaves_codex_unchanged_when_a_record_cannot_be_decrypted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    for alias in ["keep", "broken"] {
+        hermes(path)
+            .arg("add")
+            .args([alias, "-c", CODE, "--password", "old-pass"])
+            .assert()
+            .success();
+    }
+
+    let content = std::fs::read_to_string(path)?;
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let broken = lines
+        .iter_mut()
+        .skip(1)
+        .find(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .is_some_and(|record| record["alias"] == "broken")
+        })
+        .unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(broken)?;
+    let secret = record["secret"].as_str().unwrap();
+    let mut tampered = secret.to_string();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    record["secret"] = serde_json::Value::String(tampered);
+    *broken = serde_json::to_string(&record)?;
+
+    std::fs::write(path, lines.join("\n") + "\n")?;
+    let before = std::fs::read_to_string(path)?;
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+
+    hermes(path)
+        .arg("passwd")
+        .args(["--password", "old-pass", "--new-password", "new-pass"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Could not decrypt record 'broken'",
+        ))
+        .stderr(predicate::str::contains("Nothing was changed."));
+
+    assert_eq!(std::fs::read_to_string(path)?, before);
+    assert!(
+        !path.with_extension("bak").exists(),
+        "failed rotation must not create a backup"
+    );
+
+    // The untouched record still decrypts with the old password.
+    hermes(path)
+        .arg("ls")
+        .args(["keep", "-q", "--password", "old-pass"])
+        .assert()
+        .success();
+
+    Ok(())
+}
+
+#[test]
+fn passwd_rotation_preserves_plaintext_records() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
+    hermes(path)
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", "old-pass"])
+        .assert()
+        .success();
+
+    hermes(path)
+        .arg("passwd")
+        .args(["--password", "old-pass", "--new-password", "new-pass"])
+        .assert()
+        .success();
+
+    let content = std::fs::read_to_string(path)?;
+    let plain: serde_json::Value = content
+        .lines()
+        .skip(1)
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .find(|record: &serde_json::Value| record["alias"] == "plain")
+        .unwrap();
+    assert_eq!(plain["is_unencrypted"], true);
+    assert_eq!(plain["secret"], CODE);
+
+    hermes(path)
+        .arg("ls")
+        .args(["plain", "-q"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    hermes(path)
+        .arg("ls")
+        .args(["secure", "-q", "--password", "new-pass"])
+        .assert()
+        .success();
+    hermes(path)
+        .arg("ls")
+        .args(["secure", "-q", "--password", "old-pass"])
+        .assert()
+        .failure();
+
+    Ok(())
+}
+
+#[test]
+fn passwd_rotation_preserves_hotp_records() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .args([
+            "bank",
+            "-c",
+            CODE,
+            "--hotp",
+            "--counter",
+            "7",
+            "--password",
+            "old-pass",
+        ])
+        .assert()
+        .success();
+
+    hermes(path)
+        .arg("passwd")
+        .args(["--password", "old-pass", "--new-password", "new-pass"])
+        .assert()
+        .success();
+
+    let json = export_json(path)?;
+    let record = &json["records"][0];
+    assert_eq!(record["type"], "hotp");
+    assert_eq!(record["counter"], 7);
+
+    let output = hermes(path)
+        .arg("hotp")
+        .args(["bank", "-f", "json", "--password", "new-pass"])
+        .output()?;
+    assert!(output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["counter"], 7);
+    assert_eq!(result["next_counter"], 8);
+
+    Ok(())
+}
+
+#[test]
+fn passwd_migrates_v2_and_rotates_the_key() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let record = v2_record("legacy", &v2_ciphertext(CODE, PASSWORD), 1);
+    std::fs::write(path, format!("{}\n", serde_json::to_string(&record)?))?;
+    let before = std::fs::read_to_string(path)?;
+
+    hermes(path)
+        .arg("passwd")
+        .args(["--password", PASSWORD, "--new-password", "new-pass"])
+        .assert()
+        .success();
+
+    let pre_v3 = path.with_extension("pre-v3.bak");
+    assert!(pre_v3.exists());
+    assert_eq!(std::fs::read_to_string(&pre_v3)?, before);
+
+    hermes(path)
+        .arg("ls")
+        .args(["legacy", "-q", "--password", "new-pass"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    hermes(path)
+        .arg("ls")
+        .args(["legacy", "-q", "--password", PASSWORD])
+        .assert()
+        .failure();
+
+    Ok(())
+}
+
+#[test]
+fn passwd_same_password_still_rotates_the_key() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let before = std::fs::read_to_string(path)?;
+    let (old_wrapper, old_secret) = vault_header_and_record(&before, "secure");
+
+    hermes(path)
+        .arg("passwd")
+        .args(["--password", PASSWORD, "--new-password", PASSWORD])
+        .assert()
+        .success();
+
+    let after = std::fs::read_to_string(path)?;
+    let (new_wrapper, new_secret) = vault_header_and_record(&after, "secure");
+    assert_ne!(new_wrapper, old_wrapper);
+    assert_ne!(new_secret, old_secret);
+
+    let old_key = v3_key(&old_wrapper, PASSWORD);
+    assert!(v3_decrypt_record(&new_secret, &old_key, "secure").is_err());
+
+    hermes(path)
+        .arg("ls")
+        .args(["secure", "-q", "--password", PASSWORD])
+        .assert()
+        .success();
 
     Ok(())
 }

@@ -149,6 +149,62 @@ pub(crate) fn unlock(
     Ok(Some(key))
 }
 
+/// Rotates the vault key: re-encrypts every encrypted record under a fresh key
+/// and wraps that key with `new_password`.
+///
+/// Plaintext records are left untouched. All records are processed in memory
+/// before the codex is modified, so a failure leaves the old key valid.
+pub(crate) fn rotate_key(
+    codex: &mut file::Codex,
+    old_key: &crypto::VaultKey,
+    new_password: &str,
+) -> Result<(), String> {
+    let new_key = crypto::generate_vault_key().map_err(|e| e.to_string())?;
+    let wrapper = crypto::wrap_vault_key(new_password, &new_key).map_err(|e| e.to_string())?;
+
+    let mut reencrypted = Vec::with_capacity(codex.records.len());
+    for record in &codex.records {
+        if record.is_unencrypted {
+            reencrypted.push(None);
+            continue;
+        }
+
+        if !crypto::is_v3(&record.secret) {
+            return Err(format!(
+                "Record '{}' is not a v3 ciphertext; cannot rotate the vault key. \
+                 Nothing was changed.",
+                record.alias
+            ));
+        }
+
+        let plaintext = Zeroizing::new(
+            crypto::decrypt_record(&record.secret, old_key, &record.alias).map_err(|e| {
+                format!(
+                    "Could not decrypt record '{}': {e}. Nothing was changed.",
+                    record.alias
+                )
+            })?,
+        );
+        let secret =
+            crypto::encrypt_record(plaintext.as_str(), &new_key, &record.alias).map_err(|e| {
+                format!(
+                    "Could not re-encrypt record '{}': {e}. Nothing was changed.",
+                    record.alias
+                )
+            })?;
+        reencrypted.push(Some(secret));
+    }
+
+    for (record, secret) in codex.records.iter_mut().zip(reencrypted) {
+        if let Some(secret) = secret {
+            record.secret = secret;
+        }
+    }
+    codex.vault = Some(wrapper);
+
+    Ok(())
+}
+
 pub(crate) fn resolve_current_password(current: &PasswordArgs) -> Result<Password, String> {
     resolve_with_prompt(current, "Enter current password: ")
 }

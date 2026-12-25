@@ -253,6 +253,9 @@ We believe in being honest about cryptography.
   `0700`.
 - **Update protection:** changing a record verifies the password *before*
   anything is written, so a typo cannot re-key or corrupt the file.
+- **Password rotation:** `passwd` generates a fresh vault key and atomically
+  re-encrypts all encrypted records, so the old key cannot decrypt records
+  written after rotation.
 - **Passwords are never stored:** resolution order is `--password`,
   `--password-file`, or `--password-stdin` → `HERMES_OTP_PASSWORD` → hidden
   interactive prompt. Explicit prompt input is not echoed.
@@ -442,9 +445,16 @@ hermes-otp passwd
 hermes-otp passwd --password "$OLD" --new-password "$NEW"
 ```
 
-`passwd` re-wraps the vault key with the new password and writes the vault
-atomically after taking the routine `codex.bak` snapshot. Record ciphertexts
-are not touched, so rotation is instant even on large vaults.
+`passwd` generates a fresh vault key, decrypts and re-encrypts every encrypted
+record under it, wraps the new key with the new password, and writes the vault
+atomically after taking the routine `codex.bak` snapshot. Plaintext records are
+left as plaintext, and rotation time grows with the number of encrypted
+records.
+
+Old backups and exports (`codex.bak`, `codex.pre-v3.bak`, and exported JSON
+envelopes) still contain the previous wrapped key and remain decryptable with
+the old password. Remove or protect those copies if the old password was
+compromised.
 
 </details>
 

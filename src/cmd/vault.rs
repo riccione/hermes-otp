@@ -1,7 +1,6 @@
 //! Master password changes.
 
 use crate::args::PasswordArgs;
-use crate::crypto;
 use crate::error::AppError;
 use crate::file;
 use crate::output;
@@ -35,9 +34,7 @@ pub fn passwd(
     )?
     .ok_or("No vault key available.")?;
 
-    // Only the wrapper changes; record ciphertexts stay untouched.
-    codex.vault =
-        Some(crypto::wrap_vault_key(new_password.as_str(), &key).map_err(|e| e.to_string())?);
+    keys::rotate_key(&mut codex, &key, new_password.as_str())?;
 
     save_records_routine(path, &codex)?;
 

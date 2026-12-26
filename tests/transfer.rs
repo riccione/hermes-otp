@@ -239,7 +239,7 @@ fn import_honors_sha256_8_digits_60s() -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[test]
-fn import_rejects_invalid_digits() -> Result<(), Box<dyn std::error::Error>> {
+fn add_otpauth_rejects_invalid_digits() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
     let path = file.path();
 
@@ -258,7 +258,7 @@ fn import_rejects_invalid_digits() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn import_rejects_invalid_period() -> Result<(), Box<dyn std::error::Error>> {
+fn add_otpauth_rejects_invalid_period() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
     let path = file.path();
 
@@ -276,7 +276,7 @@ fn import_rejects_invalid_period() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn import_rejects_invalid_algorithm() -> Result<(), Box<dyn std::error::Error>> {
+fn add_otpauth_rejects_invalid_algorithm() -> Result<(), Box<dyn std::error::Error>> {
     let file = NamedTempFile::new()?;
     let path = file.path();
 
@@ -900,5 +900,259 @@ fn import_destination_password_flags_conflict() -> Result<(), Box<dyn std::error
         command.assert().failure().code(2);
     }
 
+    Ok(())
+}
+
+#[test]
+fn import_rejects_invalid_record_parameters() -> Result<(), Box<dyn std::error::Error>> {
+    let cases = [
+        (
+            serde_json::json!([{
+                "alias": "bad",
+                "secret": CODE,
+                "is_unencrypted": true,
+                "algorithm": "sha1",
+                "digits": 9,
+                "period": 30,
+                "created_at": 1
+            }]),
+            "digits=9",
+        ),
+        (
+            serde_json::json!([{
+                "alias": "bad",
+                "secret": CODE,
+                "is_unencrypted": true,
+                "algorithm": "sha1",
+                "digits": 6,
+                "period": 0,
+                "created_at": 1
+            }]),
+            "period=0",
+        ),
+        (
+            serde_json::json!([{
+                "alias": "bad",
+                "secret": CODE,
+                "is_unencrypted": true,
+                "algorithm": "md5",
+                "digits": 6,
+                "period": 30,
+                "created_at": 1
+            }]),
+            "algorithm=md5",
+        ),
+        (
+            serde_json::json!([{
+                "alias": "bad",
+                "secret": "not-base32!",
+                "is_unencrypted": true,
+                "algorithm": "sha1",
+                "digits": 6,
+                "period": 30,
+                "created_at": 1
+            }]),
+            "Invalid Base32 code",
+        ),
+        (
+            serde_json::json!([{
+                "alias": "bad",
+                "secret": CODE,
+                "is_unencrypted": true,
+                "algorithm": "sha1",
+                "digits": 6,
+                "period": 30,
+                "type": "hotp",
+                "counter": 1,
+                "created_at": 1
+            }, {
+                "alias": "bad2",
+                "secret": CODE,
+                "is_unencrypted": true,
+                "algorithm": "sha1",
+                "digits": 9,
+                "period": 30,
+                "type": "hotp",
+                "counter": 1,
+                "created_at": 2
+            }]),
+            "digits=9",
+        ),
+    ];
+
+    for (records, expected) in cases {
+        let destination = NamedTempFile::new()?;
+        let input_file = NamedTempFile::new()?;
+        std::fs::write(input_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+        hermes(destination.path())
+            .arg("import")
+            .arg(input_file.path())
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains("Invalid imported record 'bad"))
+            .stderr(predicate::str::contains(expected));
+
+        assert!(
+            std::fs::read_to_string(destination.path())?.is_empty(),
+            "invalid import must not write records"
+        );
+        assert!(!destination.path().with_extension("bak").exists());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn import_normalizes_plaintext_secrets_and_algorithm_case() -> Result<(), Box<dyn std::error::Error>>
+{
+    let destination = NamedTempFile::new()?;
+    let input_file = NamedTempFile::new()?;
+    let records = serde_json::json!([{
+        "alias": "normalized",
+        "secret": "jbswy3dp=",
+        "is_unencrypted": true,
+        "algorithm": "SHA256",
+        "digits": 6,
+        "period": 30,
+        "created_at": 1
+    }]);
+    std::fs::write(input_file.path(), serde_json::to_string_pretty(&records)?)?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(input_file.path())
+        .assert()
+        .success();
+
+    let exported = export_json(destination.path())?;
+    assert_eq!(exported[0]["secret"], "JBSWY3DP");
+    assert_eq!(exported[0]["algorithm"], "sha256");
+    assert_eq!(exported[0]["is_unencrypted"], true);
+
+    hermes(destination.path())
+        .arg("ls")
+        .args(["normalized", "-q"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+
+    Ok(())
+}
+
+#[test]
+fn import_validates_envelope_metadata_before_prompting() -> Result<(), Box<dyn std::error::Error>> {
+    let envelope = exported_envelope("from-source", "source-pass")?;
+    let content = std::fs::read_to_string(envelope.path())?;
+    let mut json: serde_json::Value = serde_json::from_str(&content)?;
+    json["records"][0]["algorithm"] = serde_json::Value::String("md5".to_string());
+    std::fs::write(envelope.path(), serde_json::to_string_pretty(&json)?)?;
+
+    let destination = NamedTempFile::new()?;
+    hermes(destination.path())
+        .arg("import")
+        .arg(envelope.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Invalid imported record 'from-source'",
+        ))
+        .stderr(predicate::str::contains("algorithm=md5"));
+
+    assert!(std::fs::read_to_string(destination.path())?.is_empty());
+    Ok(())
+}
+
+fn v3_envelope_with_invalid_plaintext() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use chacha20poly1305::{
+        KeyInit, XChaCha20Poly1305, XNonce,
+        aead::{Aead, Payload},
+    };
+
+    let password = "source-pass";
+    let vault_key = [7u8; 32];
+
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt)?;
+    let mut wrap_nonce = [0u8; 24];
+    getrandom::fill(&mut wrap_nonce)?;
+    let params = Params::new(19_456, 2, 1, Some(32))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut kek = [0u8; 32];
+    argon2.hash_password_into(password.as_bytes(), &salt, &mut kek)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&kek)?;
+    let wrapped = cipher.encrypt(
+        &XNonce::from(wrap_nonce),
+        Payload {
+            msg: &vault_key,
+            aad: b"hermes-otp:v3:vault-key",
+        },
+    )?;
+    let wrapper = format!(
+        "v3w${}${}${}",
+        STANDARD.encode(salt),
+        STANDARD.encode(wrap_nonce),
+        STANDARD.encode(wrapped)
+    );
+
+    let mut record_nonce = [0u8; 24];
+    getrandom::fill(&mut record_nonce)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&vault_key)?;
+    let ciphertext = cipher.encrypt(
+        &XNonce::from(record_nonce),
+        Payload {
+            msg: b"not-base32!",
+            aad: b"bad",
+        },
+    )?;
+    let secret = format!(
+        "v3${}${}",
+        STANDARD.encode(record_nonce),
+        STANDARD.encode(ciphertext)
+    );
+
+    Ok(serde_json::json!({
+        "version": 3,
+        "vault": wrapper,
+        "records": [{
+            "alias": "bad",
+            "secret": secret,
+            "is_unencrypted": false,
+            "algorithm": "sha1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1
+        }]
+    }))
+}
+
+#[test]
+fn import_rejects_invalid_decrypted_envelope_secret() -> Result<(), Box<dyn std::error::Error>> {
+    let envelope = v3_envelope_with_invalid_plaintext()?;
+    let input_file = NamedTempFile::new()?;
+    std::fs::write(input_file.path(), serde_json::to_string_pretty(&envelope)?)?;
+    let destination = NamedTempFile::new()?;
+
+    hermes(destination.path())
+        .arg("import")
+        .arg(input_file.path())
+        .args([
+            "--password",
+            "source-pass",
+            "--destination-password",
+            "destination-pass",
+        ])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Invalid imported record 'bad': Invalid Base32 code",
+        ));
+
+    assert!(std::fs::read_to_string(destination.path())?.is_empty());
     Ok(())
 }

@@ -48,7 +48,8 @@ pipe.
   with SHA-1, SHA-256 and SHA-512, custom digits (6–8), and TOTP periods
   (1–300 s), added directly or imported.
 - **Encrypted at rest:** records share a random vault key (XChaCha20-Poly1305)
-  wrapped with Argon2id; the codex is `0600` and its directory is `0700`.
+  wrapped with Argon2id; on Unix the codex is `0600` and its directory is
+  `0700` (Windows relies on inherited NTFS ACLs).
 - **Single ~1 MB binary:** no runtime, no interpreter, no GPG dependency.
 - **Live when you want it, quiet when you don't:** an auto-refreshing view for
   humans and a strict non-interactive mode for machines.
@@ -199,10 +200,11 @@ hermes-otp hotp bank -f json | jq '{otp, counter, next_counter}'
 ```
 
 **Passwords and secrets in CI** — never pass them on the command line. Prefer
-a `0600` password file, stdin, or the environment variable:
+a user-only password file (`0600` on Unix; restricted ACL on Windows), stdin,
+or the environment variable:
 
 ```sh
-# Password file (keep the file mode 0600)
+# Password file (keep the file mode 0600 on Unix)
 hermes-otp ls -q github --password-file /run/secrets/hermes-otp
 
 # Pipe the password to stdin
@@ -217,8 +219,9 @@ For password file and stdin inputs, a single trailing `\n` or `\r\n` is
 removed; all other whitespace is preserved and significant. The same applies
 to `--code-stdin`. On Unix, password-file flags warn on stderr when the file is
 accessible by group or others (any mode looser than `0600`), but still work so
-sealed `/run/secrets` mounts remain usable; run `chmod 600` where possible. The
-environment variable remains supported:
+sealed `/run/secrets` mounts remain usable; run `chmod 600` where possible.
+Windows ACLs are not inspected by this warning. The environment variable
+remains supported:
 
 ```yaml
 - run: echo "OTP=$(hermes-otp ls -q github)" >> "$GITHUB_OUTPUT"
@@ -254,9 +257,14 @@ We believe in being honest about cryptography.
   XChaCha20, so `ls` no longer runs Argon2 for every record.
 - **Alias binding:** each ciphertext is bound to its alias as associated data,
   so records cannot be swapped inside a vault.
-- **File permissions:** the codex, backups, exports, and lock file are `0600`;
-  the app's config directory is `0700`. Atomic writes create a `0600` temporary
-  file and rename it into place without post-rename path chmods.
+- **File permissions (Unix):** on Unix, the codex, backups, exports, and lock
+  file are `0600`; the app's config directory is `0700`. Atomic writes create a
+  `0600` temporary file and rename it into place without post-rename path
+  chmods.
+- **Windows permissions:** Windows binaries rely on inherited NTFS ACLs and do
+  not explicitly re-ACL files to owner-only. Keep the codex in the user profile
+  (`%APPDATA%\hermes-otp` default) or restrict custom `--path` locations with
+  `icacls`.
 - **Update protection:** changing a record verifies the password *before*
   anything is written, so a typo cannot re-key or corrupt the file.
 - **Password rotation:** `passwd` generates a fresh vault key and atomically
@@ -301,7 +309,7 @@ hermes-otp ls
 ```
 
 Migration rewrites every record as `v3$…` and snapshots the original vault to
-`codex.pre-v3.bak` (mode `0600`). It uses the one password supplied on that
+`codex.pre-v3.bak` (mode `0600` on Unix). It uses the one password supplied on that
 command, so every encrypted record must already share it; if they do not, the
 command fails and **nothing is changed**, listing the records that need
 attention. Set matching passwords with v0.9.x first:

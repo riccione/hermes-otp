@@ -313,3 +313,132 @@ fn code_stdin_conflicts_with_other_inputs() -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+#[cfg(unix)]
+mod unix_permissions {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), Box<dyn std::error::Error>> {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        Ok(())
+    }
+
+    #[test]
+    fn password_file_warns_when_group_or_world_accessible() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let codex = NamedTempFile::new()?;
+        let password = password_file(&format!("{PASSWORD}\n"))?;
+        set_mode(password.path(), 0o644)?;
+
+        hermes(codex.path())
+            .args(["add", "github", "-c", CODE, "--password-file"])
+            .arg(password.path())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("Warning: Password file"))
+            .stderr(predicate::str::contains(
+                password.path().display().to_string(),
+            ))
+            .stderr(predicate::str::contains("mode 0644"))
+            .stderr(predicate::str::contains("chmod 600"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn password_file_is_silent_when_owner_only() -> Result<(), Box<dyn std::error::Error>> {
+        let codex = NamedTempFile::new()?;
+        let password = password_file(&format!("{PASSWORD}\n"))?;
+        set_mode(password.path(), 0o600)?;
+
+        hermes(codex.path())
+            .args(["add", "github", "-c", CODE, "--password-file"])
+            .arg(password.path())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("Warning:").not());
+
+        Ok(())
+    }
+
+    #[test]
+    fn password_file_world_readable_still_succeeds_without_polluting_stdout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let codex = NamedTempFile::new()?;
+        let password = password_file(&format!("{PASSWORD}\n"))?;
+
+        hermes(codex.path())
+            .args(["add", "github", "-c", CODE, "--password-file"])
+            .arg(password.path())
+            .assert()
+            .success();
+
+        set_mode(password.path(), 0o444)?;
+        let output = hermes(codex.path())
+            .args(["ls", "github", "-q", "-f", "json", "--password-file"])
+            .arg(password.path())
+            .output()?;
+
+        assert!(output.status.success());
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(json["alias"], "github");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Warning: Password file"), "{stderr}");
+        assert!(stderr.contains("mode 0444"), "{stderr}");
+
+        Ok(())
+    }
+
+    #[test]
+    fn new_and_destination_password_files_warn_too() -> Result<(), Box<dyn std::error::Error>> {
+        let codex = NamedTempFile::new()?;
+        hermes(codex.path())
+            .args(["add", "secure", "-c", CODE, "--password", "old-pass"])
+            .assert()
+            .success();
+
+        let new_password = password_file("new-pass\n")?;
+        set_mode(new_password.path(), 0o644)?;
+        hermes(codex.path())
+            .args(["passwd", "--password", "old-pass", "--new-password-file"])
+            .arg(new_password.path())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("Warning: Password file"))
+            .stderr(predicate::str::contains(
+                new_password.path().display().to_string(),
+            ));
+
+        let source = NamedTempFile::new()?;
+        let export = NamedTempFile::new()?;
+        hermes(source.path())
+            .args(["add", "source", "-c", CODE, "--password", "source-pass"])
+            .assert()
+            .success();
+        hermes(source.path())
+            .arg("export")
+            .arg("-o")
+            .arg(export.path())
+            .assert()
+            .success();
+
+        let destination = NamedTempFile::new()?;
+        let destination_password = password_file("destination-pass\n")?;
+        set_mode(destination_password.path(), 0o644)?;
+        hermes(destination.path())
+            .arg("import")
+            .arg(export.path())
+            .args(["--password", "source-pass"])
+            .arg("--destination-password-file")
+            .arg(destination_password.path())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("Warning: Password file"))
+            .stderr(predicate::str::contains(
+                destination_password.path().display().to_string(),
+            ));
+
+        Ok(())
+    }
+}

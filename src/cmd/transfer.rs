@@ -5,6 +5,7 @@ use crate::crypto;
 use crate::error::AppError;
 use crate::file;
 use crate::models::Record;
+use crate::otp;
 use crate::output;
 use crate::vault::{self, KeyMode};
 use std::collections::{HashMap, HashSet};
@@ -56,6 +57,21 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+fn validate_record_metadata(record: &mut Record) -> Result<(), String> {
+    otp::validate_algorithm_digits(&record.algorithm, record.digits as u32)
+        .and_then(|()| otp::validate_period(record.period))
+        .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
+    record.algorithm = record.algorithm.to_ascii_lowercase();
+    Ok(())
+}
+
+fn normalize_plaintext_secret(record: &mut Record) -> Result<(), String> {
+    let secret = otp::normalize_secret(&record.secret)
+        .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
+    record.secret = secret;
+    Ok(())
+}
+
 #[derive(serde::Deserialize)]
 struct Envelope {
     version: u8,
@@ -74,7 +90,7 @@ pub fn import(
             .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?,
     );
 
-    let (source_vault, imported): (Option<Zeroizing<String>>, Vec<Record>) =
+    let (source_vault, mut imported): (Option<Zeroizing<String>>, Vec<Record>) =
         match content.trim_start().as_bytes().first() {
             Some(b'[') => {
                 let records: Vec<Record> = serde_json::from_str(content.as_str())
@@ -122,6 +138,35 @@ pub fn import(
         return Err("No records found in import file.".into());
     }
 
+    // Validate metadata and plaintext secrets before resolving passwords or
+    // touching the destination.
+    for record in &mut imported {
+        validate_record_metadata(record)?;
+        if record.is_unencrypted {
+            normalize_plaintext_secret(record)?;
+        }
+    }
+
+    let mut last_seen: HashMap<&str, usize> = HashMap::with_capacity(imported.len());
+    for (index, record) in imported.iter().enumerate() {
+        last_seen.insert(record.alias.as_str(), index);
+    }
+
+    let duplicates: Vec<&str> = imported
+        .iter()
+        .enumerate()
+        .filter(|(index, record)| last_seen[record.alias.as_str()] != *index)
+        .map(|(_, record)| record.alias.as_str())
+        .collect();
+
+    if !duplicates.is_empty() {
+        return Err(format!(
+            "Duplicate aliases in import file: {}. Aborting.",
+            duplicates.join(", ")
+        )
+        .into());
+    }
+
     // Resolve both passwords and decrypt every imported record before taking
     // the destination lock so bad credentials or corrupt input cannot block or
     // modify the destination.
@@ -141,7 +186,9 @@ pub fn import(
                     .map_err(|_| {
                         format!("Could not decrypt imported record '{}'.", record.alias)
                     })?;
-                plaintexts.push(Some(plaintext));
+                let normalized = otp::normalize_secret(plaintext.as_str())
+                    .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
+                plaintexts.push(Some(normalized));
             }
         }
 
@@ -172,26 +219,6 @@ pub fn import(
             )
             .into());
         }
-    }
-
-    let mut last_seen: HashMap<&str, usize> = HashMap::with_capacity(imported.len());
-    for (index, record) in imported.iter().enumerate() {
-        last_seen.insert(record.alias.as_str(), index);
-    }
-
-    let duplicates: Vec<&str> = imported
-        .iter()
-        .enumerate()
-        .filter(|(index, record)| last_seen[record.alias.as_str()] != *index)
-        .map(|(_, record)| record.alias.as_str())
-        .collect();
-
-    if !duplicates.is_empty() {
-        return Err(format!(
-            "Duplicate aliases in import file: {}. Aborting.",
-            duplicates.join(", ")
-        )
-        .into());
     }
 
     // A vault envelope carries records encrypted with its own key, so they

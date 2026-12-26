@@ -254,8 +254,9 @@ We believe in being honest about cryptography.
   XChaCha20, so `ls` no longer runs Argon2 for every record.
 - **Alias binding:** each ciphertext is bound to its alias as associated data,
   so records cannot be swapped inside a vault.
-- **File permissions:** the codex is `0600`; the app's config directory is
-  `0700`.
+- **File permissions:** the codex, backups, exports, and lock file are `0600`;
+  the app's config directory is `0700`. Atomic writes create a `0600` temporary
+  file and rename it into place without post-rename path chmods.
 - **Update protection:** changing a record verifies the password *before*
   anything is written, so a typo cannot re-key or corrupt the file.
 - **Password rotation:** `passwd` generates a fresh vault key and atomically
@@ -281,8 +282,9 @@ We believe in being honest about cryptography.
 Mutating commands hold an advisory exclusive lock on `<codex>.lock` for the
 whole read-modify-write, so parallel scripts cannot lose records. The lock file
 is empty, never contains secrets, and stays next to the codex; the OS releases
-a crashed process's lock. The lock is advisory, so only cooperating
-`hermes-otp` processes are serialized.
+a crashed process's lock. A symlink or non-regular lock path is rejected rather
+than followed. The lock is advisory, so only cooperating `hermes-otp` processes
+are serialized.
 
 ### Upgrading old vaults
 

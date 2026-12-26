@@ -482,6 +482,7 @@ dependencies = [
  "dirs",
  "fs4",
  "getrandom",
+ "libc",
  "nucleo-matcher",
  "predicates",
  "rpassword",

@@ -67,25 +67,6 @@ fn is_default_config_dir(dir: &Path) -> bool {
     default_config_dir().map(|d| d == dir).unwrap_or(false)
 }
 
-/// Restricts `path` to owner read/write (0600). No-op on non-Unix platforms.
-pub fn secure_file(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-
-    Ok(())
-}
-
 /// Restricts `path` to owner read/write/execute (0700). No-op on non-Unix
 /// platforms.
 pub fn secure_dir(path: &Path) -> io::Result<()> {
@@ -106,18 +87,31 @@ pub fn secure_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Secures a codex file, and its directory when that directory belongs to this
-/// app. A user-supplied parent (e.g. `/tmp`, `$HOME`) is never re-permissioned.
-fn secure_codex_paths(path: &Path) -> io::Result<()> {
-    secure_file(path)?;
+/// Tightens the app-owned config directory before writing, using an opened
+/// directory handle rather than chmodding a post-rename file path.
+#[cfg(unix)]
+fn secure_default_config_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && is_default_config_dir(parent)
-    {
-        secure_dir(parent)?;
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    if !is_default_config_dir(parent) {
+        return Ok(());
     }
 
+    match fs::File::open(parent) {
+        Ok(dir) => dir.set_permissions(fs::Permissions::from_mode(0o700)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn secure_default_config_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -158,6 +152,16 @@ impl Drop for CodexLock {
 pub fn lock_codex(codex_path: &Path) -> Result<CodexLock, String> {
     let lock_path = lock_path(codex_path);
 
+    #[cfg(not(unix))]
+    if let Ok(metadata) = fs::symlink_metadata(&lock_path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(format!(
+            "lock file '{}' is a symlink; refusing to use it.",
+            lock_path.display()
+        ));
+    }
+
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
 
@@ -165,11 +169,43 @@ pub fn lock_codex(codex_path: &Path) -> Result<CodexLock, String> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
 
-    let file = options
-        .open(&lock_path)
-        .map_err(|e| format!("could not open lock file '{}': {e}", lock_path.display()))?;
+    let file = options.open(&lock_path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return format!(
+                "lock file '{}' is a symlink or not a regular file; refusing to use it.",
+                lock_path.display()
+            );
+        }
+        format!("could not open lock file '{}': {e}", lock_path.display())
+    })?;
+
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("could not inspect lock file '{}': {e}", lock_path.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "lock file '{}' is not a regular file; refusing to use it.",
+            lock_path.display()
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| {
+                    format!(
+                        "could not restrict permissions on lock file '{}': {e}",
+                        lock_path.display()
+                    )
+                })?;
+        }
+    }
 
     // UFCS is required: std::fs::File::lock shadows the fs4 trait method on
     // newer toolchains.
@@ -417,16 +453,15 @@ pub fn write_atomic<F>(path: &Path, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
+    secure_default_config_dir(path)?;
     let (mut file, tmp) = create_temp_file(path)?;
 
     let result = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
 
     let result = result
-        .and_then(|()| secure_file(&tmp))
         .and_then(|()| std::fs::rename(&tmp, path))
-        .and_then(|()| sync_parent_dir(path))
-        .and_then(|()| secure_codex_paths(path));
+        .and_then(|()| sync_parent_dir(path));
 
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -531,6 +566,38 @@ mod tests {
         symlink(&missing, &backup).unwrap();
         assert!(backup_pre_v3(&codex).is_err());
         assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_replaces_destination_symlink_without_touching_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "sentinel").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&victim, &path).unwrap();
+
+        write_atomic(&path, |file| file.write_all(b"payload")).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "sentinel");
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(
+            !std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "payload");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[cfg(unix)]

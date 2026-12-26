@@ -67,8 +67,9 @@ fn is_default_config_dir(dir: &Path) -> bool {
     default_config_dir().map(|d| d == dir).unwrap_or(false)
 }
 
-/// Restricts `path` to owner read/write/execute (0700). No-op on non-Unix
-/// platforms.
+/// Restricts `path` to owner read/write/execute (0700) on Unix.
+///
+/// Non-Unix platforms rely on inherited ACLs; this is a no-op on Windows.
 pub fn secure_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -110,6 +111,8 @@ fn secure_default_config_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Windows currently relies on inherited NTFS ACLs rather than explicit ACL
+/// hardening.
 #[cfg(not(unix))]
 fn secure_default_config_dir(_path: &Path) -> io::Result<()> {
     Ok(())
@@ -447,8 +450,9 @@ fn sync_parent_dir(_path: &Path) -> io::Result<()> {
 
 /// Writes `path` atomically by streaming into a temp file and renaming it.
 ///
-/// The temp file is created `0600` with a random name, flushed, renamed, and
-/// the parent directory is fsynced.
+/// On Unix the temp file is created `0600` with a random name before being
+/// flushed, renamed, and having the parent directory fsynced. On Windows it
+/// inherits the parent directory's ACL.
 pub fn write_atomic<F>(path: &Path, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut fs::File) -> io::Result<()>,

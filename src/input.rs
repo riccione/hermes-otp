@@ -56,6 +56,7 @@ fn warn_if_insecure_permissions(path: &Path, metadata: &std::fs::Metadata) {
     }
 }
 
+/// Windows ACLs are not inspected; permission warnings are Unix-only.
 #[cfg(not(unix))]
 fn warn_if_insecure_permissions(_path: &Path, _metadata: &std::fs::Metadata) {}
 

@@ -336,6 +336,7 @@ significant.
 | `update <ALIAS> --counter <N>` | Reset an HOTP record's counter. |
 | `hotp <ALIAS>` | Generate the next HOTP code and advance its counter. |
 | `passwd` | Change the vault master password. |
+| `encrypt` | Encrypt all legacy plaintext records under the vault key. |
 | `remove <ALIAS>` | Remove a record. |
 | `rename <OLD> <NEW>` | Rename an alias (`--password` for encrypted records). |
 | `ls [ALIAS]` | List codes; a partial match filters, `--exact` is case-sensitive. HOTP rows show their counter. |
@@ -370,7 +371,9 @@ significant.
 | `-f, --format` | `table` (default) or `json`. |
 
 New and updated secrets are always encrypted. Existing plaintext records remain
-readable and exportable, and `import` still accepts them.
+readable and exportable, and `import` still accepts them; run
+`hermes-otp encrypt` to upgrade all plaintext records in a codex under the
+vault key.
 
 ### Environment variables
 
@@ -460,6 +463,8 @@ Imported records are validated before anything is written. `algorithm` must be
 must be 1–300 seconds, and plaintext secrets must be valid Base32 (stored
 uppercase and unpadded). Any invalid record aborts the whole import.
 
+Array imports remain plaintext until upgraded with `hermes-otp encrypt`.
+
 ### Change the master password
 
 ```sh
@@ -473,13 +478,31 @@ hermes-otp passwd --password "$OLD" --new-password "$NEW"
 `passwd` generates a fresh vault key, decrypts and re-encrypts every encrypted
 record under it, wraps the new key with the new password, and writes the vault
 atomically after taking the routine `codex.bak` snapshot. Plaintext records are
-left as plaintext, and rotation time grows with the number of encrypted
-records.
+left as plaintext (run `encrypt` to upgrade them), and rotation time grows with
+the number of encrypted records.
 
 Old backups and exports (`codex.bak`, `codex.pre-v3.bak`, and exported JSON
 envelopes) still contain the previous wrapped key and remain decryptable with
 the old password. Remove or protect those copies if the old password was
 compromised.
+
+### Encrypt legacy plaintext records
+
+```sh
+# Upgrade every plaintext record in the codex under the vault key
+hermes-otp encrypt --password-file /run/secrets/hermes-otp
+```
+
+`encrypt` validates and normalizes every plaintext record before writing,
+encrypts them atomically under a new or existing vault key, and leaves already
+encrypted records untouched. For a plaintext-only codex it creates a vault
+header; records remain in order and HOTP counters/profile are preserved. The
+command is a no-op when no plaintext records exist.
+
+The routine `codex.bak` snapshot, any `codex.pre-v3.bak`, exported JSON files,
+and plaintext import files may still contain the old plaintext secret material
+after encryption; remove or protect those copies separately if plaintext
+cleanup is required.
 
 </details>
 

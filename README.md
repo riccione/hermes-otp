@@ -215,7 +215,10 @@ printf '%s' "$OTP_SECRET" | hermes-otp add github --code-stdin \
 
 For password file and stdin inputs, a single trailing `\n` or `\r\n` is
 removed; all other whitespace is preserved and significant. The same applies
-to `--code-stdin`. The environment variable remains supported:
+to `--code-stdin`. On Unix, password-file flags warn on stderr when the file is
+accessible by group or others (any mode looser than `0600`), but still work so
+sealed `/run/secrets` mounts remain usable; run `chmod 600` where possible. The
+environment variable remains supported:
 
 ```yaml
 - run: echo "OTP=$(hermes-otp ls -q github)" >> "$GITHUB_OUTPUT"

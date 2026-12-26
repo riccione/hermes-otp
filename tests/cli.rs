@@ -353,3 +353,128 @@ fn completions_tolerate_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>
 
     Ok(())
 }
+
+#[cfg(unix)]
+mod lock_safety {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn mode(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    fn lock_path(codex: &std::path::Path) -> std::path::PathBuf {
+        let mut lock = codex.as_os_str().to_os_string();
+        lock.push(".lock");
+        std::path::PathBuf::from(lock)
+    }
+
+    fn add_record(path: &std::path::Path, alias: &str) {
+        hermes(path)
+            .arg("add")
+            .args([alias, "-c", CODE, "--password", PASSWORD])
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn lock_symlink_to_file_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let nested = dir.path().join("nested");
+        let codex = nested.join("codex");
+        add_record(&codex, "github");
+
+        let lock = lock_path(&codex);
+        std::fs::remove_file(&lock)?;
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "sentinel")?;
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644))?;
+        symlink(&victim, &lock)?;
+
+        let before = std::fs::read(&codex)?;
+        hermes(&codex)
+            .arg("add")
+            .args(["aws", "-c", CODE, "--password", PASSWORD])
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains("lock file"))
+            .stderr(predicate::str::contains("symlink"))
+            .stderr(predicate::str::contains(lock.display().to_string()));
+
+        assert_eq!(std::fs::read_to_string(&victim)?, "sentinel");
+        assert_eq!(mode(&victim), 0o644);
+        assert_eq!(std::fs::read(&codex)?, before);
+
+        Ok(())
+    }
+
+    #[test]
+    fn dangling_lock_symlink_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let nested = dir.path().join("nested");
+        std::fs::create_dir_all(&nested)?;
+        let codex = nested.join("codex");
+        let lock = lock_path(&codex);
+        let missing = dir.path().join("missing-lock-target");
+        symlink(&missing, &lock)?;
+
+        hermes(&codex)
+            .arg("add")
+            .args(["github", "-c", CODE, "--password", PASSWORD])
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains("lock file"))
+            .stderr(predicate::str::contains("symlink"));
+
+        assert!(!missing.exists(), "symlink target must not be created");
+        assert!(!codex.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn non_regular_lock_path_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let nested = dir.path().join("nested");
+        std::fs::create_dir_all(&nested)?;
+        let codex = nested.join("codex");
+        let lock = lock_path(&codex);
+        std::fs::create_dir(&lock)?;
+
+        hermes(&codex)
+            .arg("add")
+            .args(["github", "-c", CODE, "--password", PASSWORD])
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains(lock.display().to_string()));
+
+        assert!(!codex.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn existing_wide_lock_file_is_tightened() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let nested = dir.path().join("nested");
+        let codex = nested.join("codex");
+        add_record(&codex, "github");
+
+        let lock = lock_path(&codex);
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644))?;
+        assert_eq!(mode(&lock), 0o644);
+
+        add_record(&codex, "aws");
+
+        assert_eq!(mode(&lock), 0o600, "lock file must be tightened to 0600");
+
+        Ok(())
+    }
+}

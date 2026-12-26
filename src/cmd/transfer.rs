@@ -49,7 +49,6 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
         file.write_all(b"\n")
     })
     .map_err(|e| format!("Error writing to '{}': {e}", output_path.display()))?;
-    file::secure_file(output_path).map_err(|e| e.to_string())?;
 
     output::stdout_line(format_args!(
         "Exported {count} records to '{}'.",

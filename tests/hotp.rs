@@ -386,3 +386,160 @@ fn hotp_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+#[test]
+fn plaintext_hotp_counter_update_needs_no_password() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let mut record = plaintext_record("bank", HOTP_SECRET, 1);
+    record["type"] = serde_json::json!("hotp");
+    record["counter"] = serde_json::json!(0);
+    import_plaintext(path, serde_json::json!([record]))?;
+
+    let missing_password_file = path.with_extension("missing-password");
+
+    hermes(path)
+        .env_remove("HERMES_OTP_PASSWORD")
+        .arg("update")
+        .args(["bank", "--counter", "5"])
+        .arg("--password-file")
+        .arg(&missing_password_file)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Record for 'bank' successfully updated.",
+        ));
+
+    let content = std::fs::read_to_string(path)?;
+    assert!(content.contains("\"is_unencrypted\":true"), "{content}");
+    assert!(content.contains("\"counter\":5"), "{content}");
+
+    hermes(path)
+        .env_remove("HERMES_OTP_PASSWORD")
+        .arg("hotp")
+        .args(["bank", "-q"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", HOTP_CODES[5]));
+
+    Ok(())
+}
+
+#[test]
+fn plaintext_hotp_update_with_code_still_requires_password()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let mut record = plaintext_record("bank", HOTP_SECRET, 1);
+    record["type"] = serde_json::json!("hotp");
+    record["counter"] = serde_json::json!(0);
+    import_plaintext(path, serde_json::json!([record]))?;
+
+    hermes(path)
+        .arg("update")
+        .args(["bank", "-c", HOTP_SECRET, "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let json = export_json(path)?;
+    let records = json["records"].as_array().unwrap();
+    let record = records.iter().find(|r| r["alias"] == "bank").unwrap();
+    assert_eq!(record["is_unencrypted"], false);
+    assert!(record["secret"].as_str().unwrap().starts_with("v3$"));
+
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", HOTP_CODES[0]));
+
+    Ok(())
+}
+
+#[test]
+fn encrypted_hotp_counter_update_still_verifies_password() -> Result<(), Box<dyn std::error::Error>>
+{
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    add_hotp(path, "bank", 0);
+    let before = std::fs::read_to_string(path)?;
+
+    hermes(path)
+        .arg("update")
+        .args(["bank", "--counter", "5", "--password", "wrong-password"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password. Nothing was changed.",
+        ));
+    assert_eq!(std::fs::read_to_string(path)?, before);
+
+    hermes(path)
+        .arg("update")
+        .args(["bank", "--counter", "5", "--password", PASSWORD])
+        .assert()
+        .success();
+    assert_eq!(stored_counter(path), 5);
+
+    Ok(())
+}
+
+#[test]
+fn update_fast_failures_do_not_touch_password_sources() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    let missing_password_file = path.with_extension("missing-password");
+
+    // Missing alias fails before resolving the password.
+    hermes(path)
+        .env_remove("HERMES_OTP_PASSWORD")
+        .arg("update")
+        .args(["missing", "--counter", "1"])
+        .arg("--password-file")
+        .arg(&missing_password_file)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("No record for 'missing' found."));
+
+    // TOTP counter update fails before resolving the password.
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("totp", HOTP_SECRET, 1)]),
+    )?;
+    hermes(path)
+        .env_remove("HERMES_OTP_PASSWORD")
+        .arg("update")
+        .args(["totp", "--counter", "1"])
+        .arg("--password-file")
+        .arg(&missing_password_file)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Record 'totp' is a TOTP record; only HOTP records have a counter.",
+        ));
+
+    // Invalid new secret fails before resolving the password.
+    let mut hotp = plaintext_record("bank", HOTP_SECRET, 2);
+    hotp["type"] = serde_json::json!("hotp");
+    hotp["counter"] = serde_json::json!(0);
+    import_plaintext(path, serde_json::json!([hotp]))?;
+    hermes(path)
+        .env_remove("HERMES_OTP_PASSWORD")
+        .arg("update")
+        .args(["bank", "-c", "not-base32!", "--counter", "1"])
+        .arg("--password-file")
+        .arg(&missing_password_file)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("Invalid Base32 code"));
+
+    Ok(())
+}

@@ -10,6 +10,27 @@ use crate::vault::{self, KeyMode};
 use std::path::Path;
 use zeroize::Zeroizing;
 
+fn locate_update_target(
+    codex: &file::Codex,
+    alias: &str,
+    counter: Option<u64>,
+) -> Result<usize, AppError> {
+    let index = codex
+        .records
+        .iter()
+        .position(|r| r.alias == *alias)
+        .ok_or_else(|| format!("No record for '{alias}' found."))?;
+
+    if counter.is_some() && !codex.records[index].otp_type.is_hotp() {
+        return Err(format!(
+            "Record '{alias}' is a TOTP record; only HOTP records have a counter."
+        )
+        .into());
+    }
+
+    Ok(index)
+}
+
 pub fn update_code(
     path: &Path,
     alias: &str,
@@ -18,71 +39,79 @@ pub fn update_code(
     password: &PasswordArgs,
 ) -> Result<(), AppError> {
     let clean_code = new_code.map(otp::normalize_secret).transpose()?;
+    let mut pass: Option<vault::Password> = None;
 
-    // Resolve the password before taking the lock so an interactive prompt
-    // cannot block other processes.
-    let pass = Some(vault::resolve_password(password)?);
-
-    let _lock = file::lock_codex(path)?;
-
-    // Locate the record first: we need to know whether it is encrypted.
-    let mut codex = file::read_codex(path)?;
-    let index = codex
-        .records
-        .iter()
-        .position(|r| r.alias == *alias)
-        .ok_or_else(|| format!("No record for '{alias}' found."))?;
-
-    let target_is_encrypted = !codex.records[index].is_unencrypted;
-
-    let mut key = None;
-
-    if target_is_encrypted {
-        let unlocked = vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
-            .ok_or("No vault key available.")?;
-        crypto::decrypt_record(
-            &codex.records[index].secret,
-            &unlocked,
-            &codex.records[index].alias,
-        )
-        .map_err(|e| match e {
-            crypto::CryptoError::Legacy => e.to_string(),
-            _ => "Incorrect password. Nothing was changed.".to_string(),
-        })?;
-        key = Some(unlocked);
-    }
-
-    if let Some(counter) = counter {
-        if !codex.records[index].otp_type.is_hotp() {
-            return Err(format!(
-                "Record '{alias}' is a TOTP record; only HOTP records have a counter."
-            )
-            .into());
+    for attempt in 0..2 {
+        // Preflight without the lock so we only resolve/prompt for a password
+        // when the update actually needs one.
+        let preflight = file::read_codex(path)?;
+        let index = locate_update_target(&preflight, alias, counter)?;
+        let needs_password = clean_code.is_some() || !preflight.records[index].is_unencrypted;
+        if needs_password && pass.is_none() {
+            pass = Some(vault::resolve_password(password)?);
         }
-        codex.records[index].counter = counter;
+
+        let lock = file::lock_codex(path)?;
+        let mut codex = file::read_codex(path)?;
+        let index = locate_update_target(&codex, alias, counter)?;
+        let target_is_encrypted = !codex.records[index].is_unencrypted;
+        let needs_password = clean_code.is_some() || target_is_encrypted;
+
+        if needs_password && pass.is_none() {
+            // The vault changed between preflight and lock; retry outside the
+            // lock so any prompt still cannot block other processes.
+            drop(lock);
+            if attempt == 1 {
+                return Err("Codex changed while reading the password; retry.".into());
+            }
+            continue;
+        }
+
+        let mut key = None;
+        if target_is_encrypted {
+            let unlocked = vault::unlock(path, &mut codex, &pass, KeyMode::ExistingOnly, false)?
+                .ok_or("No vault key available.")?;
+            crypto::decrypt_record(
+                &codex.records[index].secret,
+                &unlocked,
+                &codex.records[index].alias,
+            )
+            .map_err(|e| match e {
+                crypto::CryptoError::Legacy => e.to_string(),
+                _ => "Incorrect password. Nothing was changed.".to_string(),
+            })?;
+            key = Some(unlocked);
+        }
+
+        if let Some(counter) = counter {
+            codex.records[index].counter = counter;
+        }
+
+        if let Some(clean_code) = &clean_code {
+            // A plaintext record needs a vault key too: existing plaintext
+            // records are upgraded to ciphertext, so create the key if the
+            // vault has none.
+            let key = match key {
+                Some(key) => key,
+                None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+                    .ok_or("No vault key available.")?,
+            };
+            let secret = crypto::encrypt_record(clean_code.as_str(), &key, alias)
+                .map_err(|e| e.to_string())?;
+
+            let record = &mut codex.records[index];
+            record.secret = Zeroizing::new(secret);
+            record.is_unencrypted = false;
+        }
+
+        file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
+        file::write_codex_atomic(path, &codex)?;
+
+        output::stdout_line(format_args!("Record for '{alias}' successfully updated."))?;
+        return Ok(());
     }
 
-    if let Some(clean_code) = clean_code {
-        // A plaintext record needs a vault key too: existing plaintext records
-        // are upgraded to ciphertext, so create the key if the vault has none.
-        let key = match key {
-            Some(key) => key,
-            None => vault::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
-                .ok_or("No vault key available.")?,
-        };
-        let secret =
-            crypto::encrypt_record(clean_code.as_str(), &key, alias).map_err(|e| e.to_string())?;
-
-        let record = &mut codex.records[index];
-        record.secret = Zeroizing::new(secret);
-        record.is_unencrypted = false;
-    }
-
-    file::create_routine_backup(path).map_err(|e| format!("Warning: Backup failed: {}", e))?;
-    file::write_codex_atomic(path, &codex)?;
-
-    output::stdout_line(format_args!("Record for '{alias}' successfully updated."))?;
-    Ok(())
+    Err("Codex changed while reading the password; retry.".into())
 }
 
 pub fn remove(path: &Path, alias: &str) -> Result<(), AppError> {

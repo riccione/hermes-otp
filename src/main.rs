@@ -14,6 +14,7 @@ mod otpauth;
 mod output;
 mod render;
 mod ui;
+mod validation;
 mod vault;
 
 use args::{Cli, Commands};
@@ -192,6 +193,10 @@ fn run(command: Commands, codex_path: PathBuf) -> Result<(), error::AppError> {
             password,
         } => {
             cmd::hotp(&codex_path, &alias, &password, &format, quiet)?;
+        }
+
+        Commands::Encrypt { password } => {
+            cmd::encrypt(&codex_path, &password)?;
         }
 
         Commands::Config => {

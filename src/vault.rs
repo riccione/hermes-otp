@@ -5,6 +5,7 @@ use crate::crypto;
 use crate::file;
 use crate::input;
 use crate::output;
+use crate::validation;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -224,6 +225,61 @@ pub(crate) fn rotate_key(
     codex.vault = Some(wrapper);
 
     Ok(())
+}
+
+/// Validates plaintext records without modifying the codex.
+pub(crate) fn validate_plaintext_records(codex: &file::Codex) -> Result<(), String> {
+    for record in &codex.records {
+        if !record.is_unencrypted {
+            continue;
+        }
+        let mut candidate = record.clone();
+        validation::validate_record_metadata(&mut candidate)
+            .map_err(|e| format!("Invalid plaintext record '{}': {e}", record.alias))?;
+        validation::normalize_plaintext_secret(&mut candidate)
+            .map_err(|e| format!("Invalid plaintext record '{}': {e}", record.alias))?;
+    }
+    Ok(())
+}
+
+/// Encrypts every plaintext record under `key`. All records are validated and
+/// encrypted in memory before the codex is modified.
+pub(crate) fn encrypt_plaintext_records(
+    codex: &mut file::Codex,
+    key: &crypto::VaultKey,
+) -> Result<usize, String> {
+    let mut encrypted = Vec::new();
+    for (index, record) in codex.records.iter().enumerate() {
+        if !record.is_unencrypted {
+            continue;
+        }
+
+        let mut candidate = record.clone();
+        validation::validate_record_metadata(&mut candidate)
+            .map_err(|e| format!("Invalid plaintext record '{}': {e}", record.alias))?;
+        validation::normalize_plaintext_secret(&mut candidate)
+            .map_err(|e| format!("Invalid plaintext record '{}': {e}", record.alias))?;
+
+        let ciphertext = Zeroizing::new(
+            crypto::encrypt_record(candidate.secret.as_str(), key, &record.alias).map_err(|e| {
+                format!(
+                    "Could not encrypt record '{}': {e}. Nothing was changed.",
+                    record.alias
+                )
+            })?,
+        );
+        encrypted.push((index, ciphertext, candidate.algorithm));
+    }
+
+    let count = encrypted.len();
+    for (index, secret, algorithm) in encrypted {
+        let record = &mut codex.records[index];
+        record.secret = secret;
+        record.algorithm = algorithm;
+        record.is_unencrypted = false;
+    }
+
+    Ok(count)
 }
 
 pub(crate) fn resolve_current_password(current: &PasswordArgs) -> Result<Password, String> {

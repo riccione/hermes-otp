@@ -13,4 +13,4 @@ pub use hotp::hotp;
 pub use ls::ls;
 pub use records::{remove, rename, update_code};
 pub use transfer::{export, import};
-pub use vault::passwd;
+pub use vault::{encrypt, passwd};

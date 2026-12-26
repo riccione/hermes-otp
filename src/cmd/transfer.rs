@@ -7,6 +7,7 @@ use crate::file;
 use crate::models::Record;
 use crate::otp;
 use crate::output;
+use crate::validation;
 use crate::vault::{self, KeyMode};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -54,21 +55,6 @@ pub fn export(codex_path: &Path, output_path: &Path) -> Result<(), AppError> {
         "Exported {count} records to '{}'.",
         output_path.display()
     ))?;
-    Ok(())
-}
-
-fn validate_record_metadata(record: &mut Record) -> Result<(), String> {
-    otp::validate_algorithm_digits(&record.algorithm, record.digits as u32)
-        .and_then(|()| otp::validate_period(record.period))
-        .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
-    record.algorithm = record.algorithm.to_ascii_lowercase();
-    Ok(())
-}
-
-fn normalize_plaintext_secret(record: &mut Record) -> Result<(), String> {
-    let secret = otp::normalize_secret(&record.secret)
-        .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
-    record.secret = secret;
     Ok(())
 }
 
@@ -141,9 +127,11 @@ pub fn import(
     // Validate metadata and plaintext secrets before resolving passwords or
     // touching the destination.
     for record in &mut imported {
-        validate_record_metadata(record)?;
+        validation::validate_record_metadata(record)
+            .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
         if record.is_unencrypted {
-            normalize_plaintext_secret(record)?;
+            validation::normalize_plaintext_secret(record)
+                .map_err(|e| format!("Invalid imported record '{}': {e}", record.alias))?;
         }
     }
 

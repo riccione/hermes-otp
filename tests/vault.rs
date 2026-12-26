@@ -612,3 +612,327 @@ fn passwd_same_password_still_rotates_the_key() -> Result<(), Box<dyn std::error
 
     Ok(())
 }
+
+#[test]
+fn encrypt_upgrades_a_plaintext_only_vault() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    import_plaintext(
+        path,
+        serde_json::json!([
+            plaintext_record("plain", CODE, 1),
+            plaintext_record("other", "GEZDGNBVGY3TQOJQ", 2)
+        ]),
+    )?;
+    let before = std::fs::read_to_string(path)?;
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Encrypted 2 plaintext record(s)."));
+
+    let after = std::fs::read_to_string(path)?;
+    assert!(after.starts_with("{\"version\":3"), "{after}");
+    assert!(after.contains("\"is_unencrypted\":false"));
+    assert!(!after.contains("\"is_unencrypted\":true"));
+    assert!(after.contains("\"secret\":\"v3$"));
+    assert!(!after.contains(CODE), "plaintext secret must be gone");
+
+    let backup = path.with_extension("bak");
+    assert!(backup.exists());
+    assert_eq!(std::fs::read_to_string(&backup)?, before);
+
+    hermes(path)
+        .arg("ls")
+        .args(["plain", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match("^[0-9]{6}")?);
+    hermes(path)
+        .arg("ls")
+        .args(["plain", "-q", "--password", "wrong-pass"])
+        .assert()
+        .failure()
+        .code(1);
+
+    let exported = export_json(path)?;
+    assert_eq!(exported["version"], 3);
+    assert!(
+        exported["records"][0]["secret"]
+            .as_str()
+            .unwrap()
+            .starts_with("v3$")
+    );
+    assert_eq!(exported["records"][0]["is_unencrypted"], false);
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_upgrades_only_plaintext_records_in_a_mixed_vault()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
+    hermes(path)
+        .arg("add")
+        .args(["secure", "-c", "GEZDGNBVGY3TQOJQ", "--password", PASSWORD])
+        .assert()
+        .success();
+
+    let before = std::fs::read_to_string(path)?;
+    let (wrapper_before, secure_secret_before) = vault_header_and_record(&before, "secure");
+    let (_, plain_secret_before) = vault_header_and_record(&before, "plain");
+    assert!(plain_secret_before.starts_with(CODE));
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Encrypted 1 plaintext record(s)."));
+
+    let after = std::fs::read_to_string(path)?;
+    let (wrapper_after, secure_secret_after) = vault_header_and_record(&after, "secure");
+    let (_, plain_secret_after) = vault_header_and_record(&after, "plain");
+    assert_eq!(wrapper_after, wrapper_before);
+    assert_eq!(secure_secret_after, secure_secret_before);
+    assert!(plain_secret_after.starts_with("v3$"));
+    assert!(!after.contains("\"is_unencrypted\":true"));
+
+    for alias in ["plain", "secure"] {
+        hermes(path)
+            .arg("ls")
+            .args([alias, "-q", "--password", PASSWORD])
+            .assert()
+            .success();
+    }
+
+    assert_eq!(std::fs::read_to_string(path.with_extension("bak"))?, before);
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_preserves_plaintext_hotp_records() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let mut record = plaintext_record("bank", CODE, 1);
+    record["type"] = serde_json::json!("hotp");
+    record["counter"] = serde_json::json!(5);
+    import_plaintext(path, serde_json::json!([record]))?;
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .success();
+
+    let content = std::fs::read_to_string(path)?;
+    assert!(content.starts_with("{\"version\":4"), "{content}");
+    assert!(content.contains("\"type\":\"hotp\""));
+    assert!(content.contains("\"counter\":5"));
+
+    let output = hermes(path)
+        .arg("hotp")
+        .args(["bank", "-f", "json", "--password", PASSWORD])
+        .output()?;
+    assert!(output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["counter"], 5);
+    assert_eq!(result["next_counter"], 6);
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_is_a_noop_when_everything_is_encrypted() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    hermes(path)
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+    let before = std::fs::read_to_string(path)?;
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No plaintext records to encrypt."));
+
+    assert_eq!(std::fs::read_to_string(path)?, before);
+    assert!(!path.with_extension("bak").exists());
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_rejects_invalid_plaintext_records_atomically() -> Result<(), Box<dyn std::error::Error>>
+{
+    let cases = [
+        (
+            plaintext_record("bad", "not-base32!", 2),
+            "Invalid Base32 code",
+        ),
+        (
+            {
+                let mut record = plaintext_record("bad", CODE, 2);
+                record["digits"] = serde_json::json!(9);
+                record
+            },
+            "digits=9",
+        ),
+    ];
+
+    for (bad_record, expected) in cases {
+        let file = NamedTempFile::new()?;
+        let path = file.path();
+        let good = plaintext_record("good", CODE, 1);
+        std::fs::write(
+            path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&good)?,
+                serde_json::to_string(&bad_record)?
+            ),
+        )?;
+        let before = std::fs::read_to_string(path)?;
+
+        hermes(path)
+            .arg("encrypt")
+            .args(["--password", PASSWORD])
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains("Invalid plaintext record 'bad'"))
+            .stderr(predicate::str::contains(expected));
+
+        assert_eq!(std::fs::read_to_string(path)?, before);
+        assert!(!path.with_extension("bak").exists());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_rejects_wrong_password_and_missing_codex() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
+    hermes(path)
+        .arg("add")
+        .args(["secure", "-c", CODE, "--password", PASSWORD])
+        .assert()
+        .success();
+    let before = std::fs::read_to_string(path)?;
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", "wrong-pass"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password. Nothing was changed.",
+        ));
+    assert_eq!(std::fs::read_to_string(path)?, before);
+    assert!(!path.with_extension("bak").exists());
+
+    let dir = tempfile::tempdir()?;
+    let missing = dir.path().join("missing");
+    hermes(&missing)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("Codex not found."));
+    assert!(!missing.exists());
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_migrates_v2_and_encrypts_plaintext_atomically() -> Result<(), Box<dyn std::error::Error>>
+{
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+
+    let legacy = v2_record("legacy", &v2_ciphertext(CODE, PASSWORD), 1);
+    let plain = plaintext_record("plain", CODE, 2);
+    std::fs::write(
+        path,
+        format!(
+            "{}\n{}\n",
+            serde_json::to_string(&legacy)?,
+            serde_json::to_string(&plain)?
+        ),
+    )?;
+    let before = std::fs::read_to_string(path)?;
+
+    hermes(path)
+        .arg("encrypt")
+        .args(["--password", PASSWORD])
+        .assert()
+        .success();
+
+    let after = std::fs::read_to_string(path)?;
+    assert!(after.starts_with("{\"version\":3"), "{after}");
+    assert!(!after.contains("\"is_unencrypted\":true"));
+    assert!(after.contains("\"secret\":\"v3$"));
+
+    let pre_v3 = path.with_extension("pre-v3.bak");
+    assert!(pre_v3.exists());
+    assert_eq!(std::fs::read_to_string(&pre_v3)?, before);
+
+    for alias in ["legacy", "plain"] {
+        hermes(path)
+            .arg("ls")
+            .args([alias, "-q", "--password", PASSWORD])
+            .assert()
+            .success();
+    }
+
+    Ok(())
+}
+
+#[test]
+fn encrypt_tolerates_a_closed_pipe() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    import_plaintext(
+        path,
+        serde_json::json!([plaintext_record("plain", CODE, 1)]),
+    )?;
+
+    let mut command = hermes_process(path);
+    command.args(["encrypt", "--password", PASSWORD]);
+
+    let output = run_with_closed_stdout(command)?;
+    assert_survived_closed_stdout(&output);
+
+    let after = std::fs::read_to_string(path)?;
+    assert!(!after.contains("\"is_unencrypted\":true"));
+    assert!(after.contains("\"secret\":\"v3$"));
+
+    Ok(())
+}

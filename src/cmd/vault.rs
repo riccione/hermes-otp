@@ -7,6 +7,33 @@ use crate::output;
 use crate::vault::{self as keys, KeyMode};
 use std::path::{Path, PathBuf};
 
+pub fn encrypt(path: &Path, password: &PasswordArgs) -> Result<(), AppError> {
+    let preflight = file::read_codex(path)?;
+    if !preflight.records.iter().any(|record| record.is_unencrypted) {
+        output::stdout_line(format_args!("No plaintext records to encrypt."))?;
+        return Ok(());
+    }
+
+    let pass = Some(keys::resolve_password(password)?);
+    let _lock = file::lock_codex(path)?;
+    let mut codex = file::read_codex(path)?;
+
+    if !codex.records.iter().any(|record| record.is_unencrypted) {
+        output::stdout_line(format_args!("No plaintext records to encrypt."))?;
+        return Ok(());
+    }
+
+    keys::validate_plaintext_records(&codex)?;
+    let key = keys::unlock(path, &mut codex, &pass, KeyMode::CreateIfMissing, false)?
+        .ok_or("No vault key available.")?;
+    let count = keys::encrypt_plaintext_records(&mut codex, &key)?;
+
+    save_records_routine(path, &codex)?;
+
+    output::stdout_line(format_args!("Encrypted {count} plaintext record(s)."))?;
+    Ok(())
+}
+
 pub fn passwd(
     path: &Path,
     current: &PasswordArgs,

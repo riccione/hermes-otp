@@ -193,6 +193,11 @@ pub enum Commands {
         #[clap(flatten)]
         password: PasswordArgs,
     },
+    /// Encrypt all legacy plaintext records under the vault key
+    Encrypt {
+        #[clap(flatten)]
+        password: PasswordArgs,
+    },
     /// Show location of codex file
     Config,
     /// Print a shell completion script to stdout

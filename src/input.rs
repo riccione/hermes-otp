@@ -42,9 +42,29 @@ fn read_limited<R: Read>(
     Ok(text)
 }
 
+#[cfg(unix)]
+fn warn_if_insecure_permissions(path: &Path, metadata: &std::fs::Metadata) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        crate::output::status_line(format_args!(
+            "Warning: Password file '{}' is accessible by group/others (mode {mode:04o}); \
+             restrict it with chmod 600.",
+            path.display()
+        ));
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_insecure_permissions(_path: &Path, _metadata: &std::fs::Metadata) {}
+
 pub(crate) fn read_password_file(path: &Path) -> Result<Zeroizing<String>, String> {
     let file = File::open(path)
         .map_err(|e| format!("Could not open password file '{}': {e}", path.display()))?;
+    if let Ok(metadata) = file.metadata() {
+        warn_if_insecure_permissions(path, &metadata);
+    }
     read_limited(
         file,
         MAX_PASSWORD_BYTES,

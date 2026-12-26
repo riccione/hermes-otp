@@ -543,3 +543,114 @@ fn update_fast_failures_do_not_touch_password_sources() -> Result<(), Box<dyn st
 
     Ok(())
 }
+
+#[test]
+fn hotp_advances_with_a_routine_backup() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    add_hotp(path, "bank", 0);
+
+    let backup = path.with_extension("bak");
+    let _ = std::fs::remove_file(&backup);
+
+    let before = std::fs::read_to_string(path)?;
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", HOTP_CODES[0]));
+
+    assert!(backup.exists(), "hotp must create a routine backup");
+    assert_eq!(std::fs::read_to_string(&backup)?, before);
+    assert_eq!(stored_counter(path), 1);
+
+    let after_first = std::fs::read_to_string(path)?;
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", PASSWORD])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", HOTP_CODES[1]));
+
+    assert_eq!(std::fs::read_to_string(&backup)?, after_first);
+    assert_eq!(stored_counter(path), 2);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&backup)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "backup must stay owner-only");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn failed_hotp_leaves_the_routine_backup_untouched() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    add_hotp(path, "bank", 0);
+
+    let backup = path.with_extension("bak");
+    let _ = std::fs::remove_file(&backup);
+
+    // A failed attempt with no existing backup must not create one.
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", "wrong-password"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Incorrect password. Nothing was changed.",
+        ));
+    assert!(!backup.exists());
+    assert_eq!(stored_counter(path), 0);
+
+    // An existing backup must not be overwritten by a failed attempt.
+    std::fs::write(&backup, "sentinel backup")?;
+    hermes(path)
+        .arg("hotp")
+        .args(["missing", "-q", "--password", PASSWORD])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("No record for 'missing' found."));
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", "wrong-password"])
+        .assert()
+        .failure()
+        .code(1);
+    assert_eq!(std::fs::read_to_string(&backup)?, "sentinel backup");
+    assert_eq!(stored_counter(path), 0);
+
+    Ok(())
+}
+
+#[test]
+fn hotp_backup_failure_prevents_counter_advance() -> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let path = file.path();
+    add_hotp(path, "bank", 0);
+
+    let backup = path.with_extension("bak");
+    let _ = std::fs::remove_file(&backup);
+    std::fs::create_dir(&backup)?;
+    let before = std::fs::read_to_string(path)?;
+
+    hermes(path)
+        .arg("hotp")
+        .args(["bank", "-q", "--password", PASSWORD])
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("Could not create backup"));
+
+    assert_eq!(std::fs::read_to_string(path)?, before);
+    assert_eq!(stored_counter(path), 0);
+
+    Ok(())
+}

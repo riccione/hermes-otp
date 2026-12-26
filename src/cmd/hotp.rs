@@ -82,6 +82,7 @@ pub fn hotp(
         .ok_or("HOTP counter exhausted; reset it with `update --counter`.")?;
 
     codex.records[index].counter = next;
+    file::create_routine_backup(path).map_err(|e| format!("Could not create backup: {e}"))?;
     file::write_codex_atomic(path, &codex)?;
 
     match format {

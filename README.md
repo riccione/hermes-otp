@@ -162,10 +162,10 @@ hermes-otp hotp bank
 ```
 
 `ls` lists HOTP records with their stored counter but never advances it.
-`hotp` consumes exactly one counter per invocation; use `update <ALIAS>
---counter <N>` to resync one. Plaintext/legacy HOTP records can update their
-counter without a password; encrypted records still verify the vault password
-before changing it.
+`hotp` consumes exactly one counter per invocation and snapshots the previous
+codex to `codex.bak` before advancing; use `update <ALIAS> --counter <N>` to
+resync one. Plaintext/legacy HOTP records can update their counter without a
+password; encrypted records still verify the vault password before changing it.
 
 ## Scripting & Automation
 

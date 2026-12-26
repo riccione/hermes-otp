@@ -455,6 +455,11 @@ flags are omitted, the source password is reused for backward compatibility.
 both consume stdin. Array imports accept plaintext records only; encrypted
 records are rejected and must be imported as a vault envelope.
 
+Imported records are validated before anything is written. `algorithm` must be
+`sha1`, `sha256`, or `sha512` (stored lowercase), `digits` must be 6–8, `period`
+must be 1–300 seconds, and plaintext secrets must be valid Base32 (stored
+uppercase and unpadded). Any invalid record aborts the whole import.
+
 ### Change the master password
 
 ```sh

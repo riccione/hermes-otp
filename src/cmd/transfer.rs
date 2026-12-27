@@ -4,13 +4,14 @@ use crate::args::{DestinationPasswordArgs, PasswordArgs};
 use crate::crypto;
 use crate::error::AppError;
 use crate::file;
+use crate::input;
 use crate::models::Record;
 use crate::otp;
 use crate::output;
 use crate::validation;
 use crate::vault::{self, KeyMode};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -70,54 +71,79 @@ pub fn import(
     password: &PasswordArgs,
     destination_password: &DestinationPasswordArgs,
 ) -> Result<(), AppError> {
-    let content = Zeroizing::new(
-        std::fs::read_to_string(input_path)
-            .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?,
-    );
+    let limit = input::max_input_bytes()?;
+    let label = format!("Import file '{}'", input_path.display());
+    let file = std::fs::File::open(input_path)
+        .map_err(|e| format!("Error reading '{}': {e}", input_path.display()))?;
+    if let Ok(metadata) = file.metadata()
+        && input::file_exceeds_limit(&metadata, limit)
+    {
+        return Err(input::limit_exceeded_error(&label, limit).into());
+    }
 
-    let (source_vault, mut imported): (Option<Zeroizing<String>>, Vec<Record>) =
-        match content.trim_start().as_bytes().first() {
-            Some(b'[') => {
-                let records: Vec<Record> = serde_json::from_str(content.as_str())
-                    .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
+    let (limited, limit_state) = input::limited_reader(file, limit);
+    let mut reader = BufReader::new(limited);
+    let parse_error = |e: serde_json::Error, prefix: &str| -> AppError {
+        if limit_state.exceeded() {
+            input::limit_exceeded_error(&label, limit).into()
+        } else {
+            format!("{prefix} '{}': {e}", input_path.display()).into()
+        }
+    };
 
-                let encrypted: Vec<&str> = records
-                    .iter()
-                    .filter(|record| {
-                        !record.is_unencrypted
-                            || crypto::is_v2(&record.secret)
-                            || crypto::is_v3(&record.secret)
-                    })
-                    .map(|record| record.alias.as_str())
-                    .collect();
+    let first = match input::first_non_whitespace(&mut reader) {
+        Ok(first) => first,
+        Err(e) => {
+            return Err(if limit_state.exceeded() {
+                input::limit_exceeded_error(&label, limit).into()
+            } else {
+                format!("Error reading '{}': {e}", input_path.display()).into()
+            });
+        }
+    };
 
-                if !encrypted.is_empty() {
-                    return Err(format!(
-                        "Encrypted records cannot be imported from a JSON array: {}. \
+    let (source_vault, mut imported): (Option<Zeroizing<String>>, Vec<Record>) = match first {
+        Some(b'[') => {
+            let records: Vec<Record> = serde_json::from_reader(&mut reader)
+                .map_err(|e| parse_error(e, "Invalid JSON in"))?;
+
+            let encrypted: Vec<&str> = records
+                .iter()
+                .filter(|record| {
+                    !record.is_unencrypted
+                        || crypto::is_v2(&record.secret)
+                        || crypto::is_v3(&record.secret)
+                })
+                .map(|record| record.alias.as_str())
+                .collect();
+
+            if !encrypted.is_empty() {
+                return Err(format!(
+                    "Encrypted records cannot be imported from a JSON array: {}. \
                      Export the source vault as a vault envelope instead.",
-                        encrypted.join(", ")
-                    )
-                    .into());
-                }
-
-                (None, records)
+                    encrypted.join(", ")
+                )
+                .into());
             }
-            Some(b'{') => {
-                let envelope: Envelope = serde_json::from_str(content.as_str())
-                    .map_err(|e| format!("Invalid vault file '{}': {e}", input_path.display()))?;
 
-                if !(3..=4).contains(&envelope.version) {
-                    return Err(format!("Unsupported vault version {}.", envelope.version).into());
-                }
+            (None, records)
+        }
+        Some(b'{') => {
+            let envelope: Envelope = serde_json::from_reader(&mut reader)
+                .map_err(|e| parse_error(e, "Invalid vault file"))?;
 
-                (Some(envelope.vault), envelope.records)
+            if !(3..=4).contains(&envelope.version) {
+                return Err(format!("Unsupported vault version {}.", envelope.version).into());
             }
-            _ => {
-                serde_json::from_str::<serde::de::IgnoredAny>(content.as_str())
-                    .map_err(|e| format!("Invalid JSON in '{}': {e}", input_path.display()))?;
-                return Err("Invalid JSON: expected an array or a vault object.".into());
-            }
-        };
+
+            (Some(envelope.vault), envelope.records)
+        }
+        _ => {
+            serde_json::from_reader::<_, serde::de::IgnoredAny>(&mut reader)
+                .map_err(|e| parse_error(e, "Invalid JSON in"))?;
+            return Err("Invalid JSON: expected an array or a vault object.".into());
+        }
+    };
 
     if imported.is_empty() {
         return Err("No records found in import file.".into());

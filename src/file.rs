@@ -1,9 +1,10 @@
+use crate::input;
 use crate::models::Record;
 use serde::{Deserialize, Serialize};
 use serde_json::Deserializer;
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -223,26 +224,46 @@ fn lock_path(codex_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn read_records<R: Read>(reader: R) -> Result<Vec<Record>, serde_json::Error> {
+    Deserializer::from_reader(reader)
+        .into_iter::<Record>()
+        .collect()
+}
+
 pub fn read_codex(path: &Path) -> Result<Codex, String> {
-    let content = Zeroizing::new(std::fs::read_to_string(path).map_err(|_| "Codex not found.")?);
-
-    if content.trim().is_empty() {
-        return Ok(Codex::default());
+    let limit = input::max_input_bytes()?;
+    let label = format!("Codex file '{}'", path.display());
+    let file = fs::File::open(path).map_err(|_| "Codex not found.")?;
+    if let Ok(metadata) = file.metadata()
+        && input::file_exceeds_limit(&metadata, limit)
+    {
+        return Err(input::limit_exceeded_error(&label, limit));
     }
 
-    // detect non-JSON format early
-    if !content.trim_start().starts_with('{') {
-        return Err("Invalid codex format: expected JSON.".to_string());
+    let (limited, limit_state) = input::limited_reader(file, limit);
+    let mut reader = BufReader::new(limited);
+
+    match input::first_non_whitespace(&mut reader) {
+        Ok(Some(b'{')) => {}
+        Ok(None) => return Ok(Codex::default()),
+        Ok(Some(_)) => return Err("Invalid codex format: expected JSON.".to_string()),
+        Err(_) if limit_state.exceeded() => {
+            return Err(input::limit_exceeded_error(&label, limit));
+        }
+        Err(_) => return Err("Codex not found.".to_string()),
     }
+
+    let mut first_line = Zeroizing::new(String::new());
+    reader.read_line(&mut first_line).map_err(|_| {
+        if limit_state.exceeded() {
+            input::limit_exceeded_error(&label, limit)
+        } else {
+            "Codex not found.".to_string()
+        }
+    })?;
 
     let mut codex = Codex::default();
-    let mut rest = content.as_str();
-
-    // The vault header, when present, occupies the first line.
-    let first_line_end = content.find('\n').unwrap_or(content.len());
-    let first_line = content[..first_line_end].trim();
-
-    if let Ok(header) = serde_json::from_str::<VaultHeader>(first_line) {
+    let records = if let Ok(header) = serde_json::from_str::<VaultHeader>(first_line.trim()) {
         if !(3..=4).contains(&header.version) {
             return Err(format!(
                 "Unsupported vault version {}; upgrade hermes-otp.",
@@ -251,13 +272,18 @@ pub fn read_codex(path: &Path) -> Result<Codex, String> {
         }
         codex.version = header.version;
         codex.vault = Some(header.vault);
-        rest = &content[first_line_end..];
-    }
+        read_records(reader)
+    } else {
+        read_records(Cursor::new(first_line.as_bytes()).chain(reader))
+    };
 
-    codex.records = Deserializer::from_str(rest)
-        .into_iter::<Record>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Invalid codex record: {e}"))?;
+    codex.records = records.map_err(|e| {
+        if limit_state.exceeded() {
+            input::limit_exceeded_error(&label, limit)
+        } else {
+            format!("Invalid codex record: {e}")
+        }
+    })?;
 
     Ok(codex)
 }

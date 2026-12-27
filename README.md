@@ -416,6 +416,7 @@ vault key.
 |---|---|
 | `HERMES_OTP_PASSWORD` | Password used to encrypt and decrypt secrets. |
 | `HERMES_OTP_PATH` | Path to the codex file. |
+| `HERMES_OTP_MAX_INPUT_BYTES` | Maximum size in bytes for codex reads and JSON import input (default `67108864`, 64 MiB). Must be a positive integer. |
 
 `--path` overrides `HERMES_OTP_PATH`; both override the default
 `~/.config/hermes-otp/codex`. Explicit password flags override
@@ -499,6 +500,13 @@ must be 1–300 seconds, and plaintext secrets must be valid Base32 (stored
 uppercase and unpadded). Any invalid record aborts the whole import.
 
 Array imports remain plaintext until upgraded with `hermes-otp encrypt`.
+
+Codex reads and JSON import inputs are bounded by
+`HERMES_OTP_MAX_INPUT_BYTES` (default 64 MiB) so accidental oversized files
+fail cleanly instead of exhausting memory. Input parsing and export
+serialization are streamed; imports still hold validated and decrypted records
+in memory until the atomic write, so raise the limit only when enough memory is
+available.
 
 ### Change the master password
 

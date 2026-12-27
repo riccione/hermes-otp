@@ -1,3 +1,40 @@
+## [1.3.0] - 2026-12-27
+
+### Bug Fixes
+
+- *(passwd)* Rotate vault key and re-encrypt records
+- *(import)* Validate and normalize imported records
+- *(update)* Resolve password only when needed
+- *(cli)* Warn on insecure password file permissions
+- *(security)* Reject symlink lock files and avoid post-rename chmod
+- *(hotp)* Create routine backup before advancing counter
+- *(io)* Bound codex and JSON import inputs
+
+### Documentation
+
+- Document vault key rotation and backup caveat
+- Clarify best-effort secret zeroization
+- Document destination password options for import
+- Document import record validation
+- Document bulk plaintext encryption
+- Note passwordless plaintext HOTP counter updates
+- Document password file permission warnings
+- Document hardened lock and atomic write handling
+- Qualify file permission guarantees as Unix-only
+- Note hotp routine backup behavior
+- Use safe secret intake in examples
+- Document configurable input size limit
+
+### Features
+
+- *(import)* Support separate destination vault passwords
+- *(cli)* Add encrypt command for legacy plaintext records
+
+### Refactor
+
+- *(security)* Zeroize decrypted and normalized secrets
+- *(security)* Wipe record secrets with zeroizing storage
+- *(security)* Avoid secret copies in import and export
 ## [1.2.0] - 2026-12-17
 
 ### Bug Fixes
@@ -33,6 +70,7 @@
 ### Miscellaneous Tasks
 
 - *(lint)* Deny panic-prone print macros
+- Release hermes-otp version 1.2.0
 
 ### Testing
 

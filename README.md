@@ -19,7 +19,7 @@ No runtime, no background daemon, no fragile wrapper.
 ## Demo
 
 ```console
-$ hermes-otp add github -c JBSWY3DPEHPK3PXP
+$ printf '%s' "$OTP_SECRET" | hermes-otp add github --code-stdin
 Record saved.
 621555
 
@@ -146,20 +146,25 @@ Restart the shell, or source the generated file, to pick them up.
 
 ```sh
 # Standard record: SHA-1, 6 digits, 30 second step (the defaults)
-hermes-otp add github -c JBSWY3DPEHPK3PXP
+printf '%s' "$OTP_SECRET" | hermes-otp add github --code-stdin
 
 # Custom record: SHA-256, 8 digits, 60 second step
-hermes-otp add enterprise -c JBSWY3DPEHPK3PXP --algorithm sha256 --digits 8 --period 60
+printf '%s' "$OTP_SECRET" | hermes-otp add enterprise --code-stdin \
+  --algorithm sha256 --digits 8 --period 60
 
 # Import an otpauth:// URI (the URI carries its own parameters)
-hermes-otp add -c "otpauth://totp/ACME:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8"
+printf '%s' "$OTPAUTH_URI" | hermes-otp add --code-stdin
 
 # HOTP record starting at counter 0 (or import an otpauth://hotp URI)
-hermes-otp add bank -c JBSWY3DPEHPK3PXP --hotp --counter 0
+printf '%s' "$OTP_SECRET" | hermes-otp add bank --code-stdin --hotp --counter 0
 
 # Generate the next HOTP code and advance its counter
 hermes-otp hotp bank
 ```
+
+Inline `-c/--code` and `--otpauth` remain supported for compatibility, but put
+the secret or URI in argv and shell history; prefer `--code-stdin` or
+`--import` for new scripts.
 
 `ls` lists HOTP records with their stored counter but never advances it.
 `hotp` consumes exactly one counter per invocation and snapshots the previous
@@ -316,6 +321,7 @@ attention. Set matching passwords with v0.9.x first:
 
 ```sh
 # v0.9.x: one password per record
+# (historical v0.9.x syntax required inline password flags)
 hermes-otp passwd github --password "$OLD" --new-password "$NEW"
 ```
 
@@ -325,8 +331,18 @@ are not rewritten, and the routine `codex.bak` holds the pre-upgrade file.
 Older binaries refuse a v4 file instead of silently generating TOTP codes for
 HOTP records. TOTP-only vaults stay on v3.
 
-Passwords are used **exactly as provided**: leading and trailing whitespace is
-significant.
+**Password and secret whitespace semantics:**
+
+- Inline `--password` and `--new-password` values are used **exactly as
+  provided**, including leading and trailing whitespace.
+- Password files and stdin inputs remove a single trailing `\n` or `\r\n`
+  (matching Enter at a hidden prompt). All other whitespace, including leading
+  and trailing spaces and additional line endings, is preserved and
+  significant.
+- Hidden interactive prompts end at Enter and do not include a trailing
+  newline.
+- `--code-stdin` removes one trailing line ending before Base32 or
+  `otpauth://` normalization.
 
 ### Limitations to know
 
@@ -361,6 +377,10 @@ significant.
 | `import <FILE>` | Import records; `--password*` for source vault envelopes, `--destination-password*` for a different destination vault password. |
 
 ### Flags
+
+Placeholder syntax such as `-c <CODE>` and `--otpauth <URI>` is shown for
+reference. In real scripts, supply secrets and URIs through `--code-stdin` or
+files to keep them out of argv and shell history.
 
 | Flag | Description |
 |---|---|
@@ -420,18 +440,18 @@ hermes-otp hotp bank -q | wl-copy
 ### Import and export
 
 ```sh
-# Single URI
-hermes-otp add --otpauth "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+# Single URI (read from stdin to keep the secret out of argv and shell history)
+printf '%s' "$OTPAUTH_URI" | hermes-otp add --code-stdin
 
 # HOTP URI (counter is mandatory)
-hermes-otp add --otpauth "otpauth://hotp/Bank:alice?secret=JBSWY3DPEHPK3PXP&counter=0"
+printf '%s' "$OTPAUTH_HOTP_URI" | hermes-otp add --code-stdin
 
 # Batch: one URI per line, blank lines ignored, duplicate aliases rejected
 hermes-otp add --import uris.txt
 
 # JSON backup and restore
 hermes-otp export -o backup.json
-hermes-otp import backup.json --password "$MASTER"
+hermes-otp import backup.json --password-file /run/secrets/hermes-otp
 
 # Restore an old backup into a vault with a different master password
 hermes-otp import backup.json \
@@ -487,7 +507,9 @@ Array imports remain plaintext until upgraded with `hermes-otp encrypt`.
 hermes-otp passwd
 
 # Non-interactive
-hermes-otp passwd --password "$OLD" --new-password "$NEW"
+hermes-otp passwd \
+  --password-file /run/secrets/old-vault \
+  --new-password-file /run/secrets/new-vault
 ```
 
 `passwd` generates a fresh vault key, decrypts and re-encrypts every encrypted
